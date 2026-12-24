@@ -6,10 +6,10 @@ An online collaborative rich-text document editor built with **ASP.NET Core 10**
 
 | Role | Name | Roll Number | Feature Ownership |
 | :--- | :--- | :--- | :--- |
-| Member 1 | **Rafia Mehmood** | _TBD_ | Identity & User Management *(swappable with Member 2)* |
-| Member 2 | **Ehtisham Adeel** | _TBD_ | Document Management *(swappable with Member 1)* |
-| Member 3 | **Muhammad Ahmed** | _TBD_ | Rich-Text Editor & Real-Time Collaboration *(paired with Member 4)* |
-| Member 4 | **Ahad Latif** | _TBD_ | Sharing, Permissions, Security & Collab Integration *(paired with Member 3)* |
+| Member 1 | **Rafia Mehmood** | _BITF24A016_ | Identity & User Management *(swappable with Member 2)* |
+| Member 2 | **Ehtisham Adeel** | _BITF24A041_ | Document Management *(swappable with Member 1)* |
+| Member 3 | **Muhammad Ahmed** | _BITF24A018_ | Rich-Text Editor & Real-Time Collaboration *(paired with Member 4)* |
+| Member 4 | **Ahad Latif** | _BITF24A007_ | Sharing, Permissions, Security & Collab Integration *(paired with Member 3)* |
 
 ## Quick Start (Local Development)
 
