@@ -1,0 +1,29 @@
+name: Feature Task
+description: Track a vertical feature task assigned to a team member
+labels: ["feature"]
+body:
+  - type: input
+    id: owner
+    attributes:
+      label: Assigned Member
+      placeholder: "Rafia / Ehtisham / Muhammad Ahmed / Ahad"
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal & Acceptance Criteria
+      description: Clear, testable outcomes for this issue.
+    validations:
+      required: true
+  - type: textarea
+    id: folders
+    attributes:
+      label: Allowed Folders / Scope
+      placeholder: "apps/api/Features/<Feature>/, apps/web/src/features/<feature>/"
+  - type: textarea
+    id: tests
+    attributes:
+      label: Verification Plan
+      placeholder: "xUnit / Vitest / Playwright / manual steps"
+

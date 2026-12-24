@@ -1,0 +1,30 @@
+services:
+  postgres:
+    image: postgres:18
+    container_name: webtech-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-webtech_docs}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_dev_only}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-webtech_docs}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: webtech-mailpit
+    restart: unless-stopped
+    ports:
+      - "1025:1025" # Local SMTP
+      - "8025:8025" # Web UI for reading verification emails
+
+volumes:
+  pgdata:
+

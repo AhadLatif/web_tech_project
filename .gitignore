@@ -1,0 +1,39 @@
+# OS & Editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.suo
+*.user
+*.swp
+.code-notes/
+
+# Secrets & Environment Files (NEVER COMMIT)
+.env
+.env.*
+!.env.example
+appsettings.Local.json
+appsettings.*.local.json
+
+# .NET / C#
+bin/
+obj/
+*.userprefs
+TestResults/
+*.trx
+coverage/
+
+# Node / Frontend
+node_modules/
+dist/
+dist-ssr/
+*.local
+.vite/
+playwright-report/
+test-results/
+
+# Logs
+*.log
+npm-debug.log*
+
