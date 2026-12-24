@@ -17,6 +17,7 @@ This document records the exact technologies, verified versions, and engineering
 | **Rich-Text Editor** | **Tiptap v3** (`@tiptap/react` 3.35.x) | Headless ProseMirror editor with official extensions for fonts, sizes, lists, and Yjs collaboration. |
 | **Collaboration (CRDT)** | **Yjs** + **`y-protocols`** + **`@microsoft/signalr` 10.x** | Client-side CRDT conflict resolution bridged over ASP.NET Core SignalR. |
 | **Server State & Routing** | **`@tanstack/react-query`** + **`react-router-dom`** | Clean caching, loading, and error handling without Redux boilerplate. |
+| **Form Validation** | **`react-hook-form`** + **`zod`** + **`@hookform/resolvers`** (Web); **DataAnnotations** (API) | Typed client-side schemas paired with automatic ASP.NET Core `ValidationProblemDetails` on the server. |
 | **Testing** | **xUnit** + `WebApplicationFactory` (API), **Vitest** (Web), **Playwright** (smoke) | High-value integration and end-to-end checks. |
 
 ---

@@ -4,7 +4,7 @@ This repository is the single source of truth for all four team members and any 
 
 ## 1. Read Before Writing Code
 
-Before editing any file, read only the docs relevant to your task:
+Before editing any file, read `.agents/rules/mentoring-and-quality.md`, `.agents/rules/backend-engineering-contract.md`, `.agents/rules/git-workflow.md`, and only the docs relevant to your task:
 - `docs/tech-stack.md` — Locked versions (.NET 10 LTS, PostgreSQL 18, React 19, Vite 8, Tailwind v4, Tiptap v3, Yjs, SignalR).
 - `docs/architecture.md` — Modular monolith layout, MVC/Service/Repository flow, and SignalR + Yjs protocol.
 - `docs/database.md` — PostgreSQL 18 tables, constraints, Yjs `bytea` storage, and EF Core 10 migration rules.

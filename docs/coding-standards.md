@@ -26,6 +26,7 @@ These rules keep code written by four different developers (and their AI agents)
   - `camelCase.ts` for hooks (`useDocumentMeta.ts`), API clients, and helpers.
 - **State Discipline:**
   - Use `@tanstack/react-query` for all HTTP data fetching and mutations.
+  - Use `react-hook-form` + `zod` (`@hookform/resolvers/zod`) for all user forms (Login, Register, Rename, Share Invite), and still display server-side `ProblemDetails` errors cleanly.
   - Keep editor document text strictly inside `Y.Doc` and Tiptap—never mirror full editor content into React `useState`.
   - Every data-loading screen must render explicit Loading (`Skeleton`), Error, and Empty states.
 - **Component Size:** Keep components focused (~200 lines max). Extract toolbar groups or sub-dialogs into sibling files inside the feature folder.
