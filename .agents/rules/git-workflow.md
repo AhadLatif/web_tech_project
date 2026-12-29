@@ -33,8 +33,9 @@ These rules govern all Git operations, commit structuring, research, and educati
   - `git remote -v`
 - **Critical Guard**: Never combine informational commands with mutating commands in a single shell execution. Always run and analyze read-only commands first.
 
-## 3. Branching & Evidence-Based Problem Solving
+## 3. Branching, Sync Checks & Evidence-Based Problem Solving
 - Never commit or push directly to `main`; use short-lived feature branches (`feat/m<1-4>-<slug>`, `fix/m<1-4>-<slug>`, `docs/m<1-4>-<slug>`).
+- **Check Branch Freshness Before Coding:** Before starting a new coding task, feature, or refactor, inspect whether the current branch is behind `origin/main` (e.g., `git status -sb`, `git log --oneline HEAD..origin/main`). If updates exist on `origin/main` (or if local refs look stale and a `git fetch origin` is needed), explicitly suggest updating/syncing the branch first so work stays aligned with teammates' merged PRs—never auto-pull or auto-merge without user confirmation.
 - **Suggest, Never Auto-Branch:** When a member is about to start a meaningful new feature, risky refactor, or database migration where a separate branch genuinely helps, suggest creating one with a short, clear reason—never create a branch automatically on your own. Stay pragmatic and do not suggest a new branch for every tiny follow-up edit inside the same task.
 - Avoid generic, one-size-fits-all Git recipes when resolving conflicts or migration collisions:
   1. Inspect the actual state (`git status`, `git log --oneline --graph -n 10`, `git diff`) first.
