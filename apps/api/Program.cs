@@ -1,18 +1,39 @@
 using Api.Common;
 using Api.Data;
 using Api.Data.Entities;
+using Api.Features.Sharing;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.Configure<FrontendOptions>(builder.Configuration.GetSection(FrontendOptions.SectionName));
-builder.Services.Configure<EmailOptions>(builder.Configuration.GetSection(EmailOptions.SectionName));
-builder.Services.Configure<GoogleAuthOptions>(builder.Configuration.GetSection(GoogleAuthOptions.SectionName));
+// Bind and validate all configuration sections eagerly at startup so a misconfigured
+// deployment fails immediately instead of crashing later on live user traffic.
+builder.Services
+    .AddOptions<FrontendOptions>()
+    .BindConfiguration(FrontendOptions.SectionName)
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
 
-var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
-    ?? throw new InvalidOperationException("Connection string 'DefaultConnection' is not configured.");
+builder.Services
+    .AddOptions<EmailOptions>()
+    .BindConfiguration(EmailOptions.SectionName)
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
+builder.Services
+    .AddOptions<GoogleAuthOptions>()
+    .BindConfiguration(GoogleAuthOptions.SectionName)
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
+// Reject both missing and blank connection strings (appsettings.json intentionally ships empty).
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+if (string.IsNullOrWhiteSpace(connectionString))
+{
+    throw new InvalidOperationException("Connection string 'DefaultConnection' is not configured.");
+}
 
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseNpgsql(connectionString));
@@ -80,6 +101,8 @@ if (!string.IsNullOrWhiteSpace(googleOptions?.ClientId) &&
 }
 
 builder.Services.AddScoped<IDocumentAccessService, DocumentAccessService>();
+builder.Services.AddScoped<IPermissionRepository, PermissionRepository>();
+builder.Services.AddScoped<ISharingService, SharingService>();
 
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddProblemDetails();
