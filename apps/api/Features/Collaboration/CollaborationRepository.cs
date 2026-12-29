@@ -1,3 +1,4 @@
+using Api.Common;
 using Api.Data;
 using Api.Data.Entities;
 using Microsoft.EntityFrameworkCore;
@@ -55,7 +56,7 @@ public sealed class CollaborationRepository(AppDbContext db) : ICollaborationRep
 
         if (affected == 0)
         {
-            throw new KeyNotFoundException("Document not found.");
+            throw new NotFoundException("Document not found.");
         }
 
         var entry = new DocumentUpdate
