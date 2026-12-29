@@ -1,3 +1,4 @@
+using Api.Common;
 using Api.Data;
 using Api.Data.Entities;
 using Api.Features.Collaboration;
@@ -7,10 +8,12 @@ using Xunit;
 
 namespace Api.Tests.Collaboration;
 
-public sealed class CollaborationRepositoryTests(HealthEndpointTests.ApiFactory factory)
-    : IClassFixture<HealthEndpointTests.ApiFactory>, IAsyncLifetime
+[Collection(nameof(CollaborationDatabaseFixture))]
+public sealed class CollaborationRepositoryTests(
+    CollaborationDatabaseFixture fixture)
+    : IAsyncLifetime
 {
-    private readonly IServiceScope _scope = factory.Services.CreateScope();
+    private readonly IServiceScope _scope = fixture.Factory.Services.CreateScope();
     private readonly Guid _ownerId = Guid.NewGuid();
     private readonly Document _doc = new() { UpdatedAt = DateTimeOffset.UnixEpoch };
     private AppDbContext Db => _scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -18,10 +21,15 @@ public sealed class CollaborationRepositoryTests(HealthEndpointTests.ApiFactory 
 
     public async Task InitializeAsync()
     {
-        await Db.Database.MigrateAsync();
-        Db.Users.Add(new ApplicationUser { Id = _ownerId, DisplayName = "Test editor" });
+        Db.Users.Add(new ApplicationUser
+        {
+            Id = _ownerId,
+            DisplayName = "Test editor"
+        });
+
         _doc.OwnerId = _ownerId;
         Db.Documents.Add(_doc);
+
         await Db.SaveChangesAsync();
     }
 
@@ -48,7 +56,7 @@ public sealed class CollaborationRepositoryTests(HealthEndpointTests.ApiFactory 
         Assert.Equal(0L, state.LatestSeq);
         var missing = Guid.NewGuid();
         Assert.Null(await Repository.LoadAsync(missing));
-        await Assert.ThrowsAsync<KeyNotFoundException>(() => Repository.AppendAsync(missing, null, [1]));
+        await Assert.ThrowsAsync<NotFoundException>(() => Repository.AppendAsync(missing, null, [1]));
     }
 
     [Fact]
@@ -105,7 +113,7 @@ public sealed class CollaborationRepositoryTests(HealthEndpointTests.ApiFactory 
     [Fact]
     public async Task ConcurrentWriters_KeepBothEditsInSequenceOrder()
     {
-        using var secondScope = factory.Services.CreateScope();
+        using var secondScope = fixture.Factory.Services.CreateScope();
         var second = new CollaborationRepository(secondScope.ServiceProvider.GetRequiredService<AppDbContext>());
         var ids = await Task.WhenAll(
             Repository.AppendAsync(_doc.Id, _ownerId, [1]),
