@@ -1,7 +1,10 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
 import { Button } from '@/components/ui/button';
+
+const DocumentPage = lazy(() => import('@/features/editor/DocumentPage'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -51,7 +54,11 @@ export function App() {
           />
           <Route
             path="/docs/:id"
-            element={<PlaceholderPage title="Document Editor" owner="Members 3 & 4 (Editor + Sharing)" />}
+            element={
+              <Suspense fallback={<p role="status" className="p-6 text-muted">Loading editor…</p>}>
+                <DocumentPage />
+              </Suspense>
+            }
           />
         </Routes>
       </BrowserRouter>
