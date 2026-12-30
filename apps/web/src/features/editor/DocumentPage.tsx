@@ -2,27 +2,33 @@
 import { useEffect, useState } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
-import type { Doc } from 'yjs';
+import { createDemoHub } from './providers/demoHub';
 import { Button } from '@/components/ui/button';
 import { createSignalRYjsProvider, type SyncState } from './providers/SignalRYjsProvider';
 import { DocumentEditor } from './DocumentEditor';
 
-type Session = { state: SyncState; doc?: Doc };
+type Provider = ReturnType<typeof createSignalRYjsProvider>;
+type Session = { state: SyncState; provider?: Provider };
 
 function SharedDocument({ id, retry }: { id: string; retry: () => void }) {
+  const demo = import.meta.env.DEV && id === 'presence-demo';
   const [session, setSession] = useState<Session>();
 
   useEffect(() => {
     let disposed = false;
-    const provider = createSignalRYjsProvider(id, (state) => {
-      if (disposed) return;
-      if (state.phase === 'revoked') toast.error('You no longer have access to this document.');
-      // Mount only after initial sync. Keep the same Y.Doc through reconnects.
-      setSession((previous) => ({
-        state,
-        doc: state.phase === 'ready' ? provider.doc : previous?.doc,
-      }));
-    });
+    const provider: Provider = createSignalRYjsProvider(
+      id,
+      (state) => {
+        if (disposed) return;
+        if (state.phase === 'revoked') toast.error('You no longer have access to this document.');
+        // Mount only after initial sync. Keep the same Y.Doc through reconnects.
+        setSession((previous) => ({
+          state,
+          provider: state.phase === 'ready' ? provider : previous?.provider,
+        }));
+      },
+      demo ? createDemoHub(() => provider.doc) : undefined,
+    );
     // StrictMode may immediately clean up the first effect before a real mount.
     queueMicrotask(() => {
       if (!disposed) void provider.start();
@@ -31,7 +37,7 @@ function SharedDocument({ id, retry }: { id: string; retry: () => void }) {
       disposed = true;
       void provider.destroy().catch(console.error);
     };
-  }, [id]);
+  }, [id, demo]);
 
   const pending = session?.state.pending ?? 0;
   useEffect(() => {
@@ -46,7 +52,7 @@ function SharedDocument({ id, retry }: { id: string; retry: () => void }) {
 
   if (session?.state.phase === 'revoked') return <Navigate to="/dashboard" replace />;
   const failed = session?.state.phase === 'error';
-  if (!session?.doc && !failed) {
+  if (!session?.provider && !failed) {
     return (
       <main className="mx-auto mt-6 max-w-[816px] rounded-lg border border-border bg-surface p-12">
         <p role="status">Opening document…</p>
@@ -73,14 +79,24 @@ function SharedDocument({ id, retry }: { id: string; retry: () => void }) {
           <Button size="sm" onClick={retryConnection}>
             Retry
           </Button>
-          {!session?.doc && (
+          {!session?.provider && (
             <Link className="underline" to="/dashboard">
               Back to dashboard
             </Link>
           )}
         </div>
       )}
-      {session?.doc && <DocumentEditor live={{ id, doc: session.doc, state: session.state }} />}
+      {session?.provider && (
+        <DocumentEditor
+          live={{
+            id,
+            demo,
+            doc: session.provider.doc,
+            awareness: session.provider.awareness,
+            state: session.state,
+          }}
+        />
+      )}
     </>
   );
 }

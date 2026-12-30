@@ -2,6 +2,7 @@ import { HubConnectionBuilder, type HubConnection } from '@microsoft/signalr';
 import * as Y from 'yjs';
 import { z } from 'zod';
 import { DocumentSync, type DocumentRole } from '../documentSync';
+import { createPresence } from './presence';
 
 const role = z.enum(['Owner', 'Editor', 'Viewer', 'None']);
 const initialSync = z.object({
@@ -12,7 +13,7 @@ const initialSync = z.object({
   latestSeq: z.number().int().nonnegative(),
 });
 
-type Hub = Pick<
+export type Hub = Pick<
   HubConnection,
   'on' | 'off' | 'start' | 'stop' | 'onclose' | 'onreconnecting' | 'onreconnected'
 > & { invoke(method: string, ...args: string[]): Promise<unknown> };
@@ -33,6 +34,7 @@ export function createSignalRYjsProvider(
   hub: Hub = new HubConnectionBuilder().withUrl('/hubs/documents').withAutomaticReconnect().build(),
 ) {
   const doc = new Y.Doc();
+  const presence = createPresence(doc, (data) => hub.invoke('SendAwareness', docId, data));
   let sync: DocumentSync | undefined;
   let currentRole: DocumentRole | undefined;
   let phase: SyncState['phase'] = 'connecting';
@@ -57,12 +59,16 @@ export function createSignalRYjsProvider(
     if (closed) return;
     closed = true;
     const leave = phase === 'ready' && reason === 'closed';
+    presence.stop(leave);
+    window.removeEventListener('pagehide', hide);
+    window.removeEventListener('pageshow', show);
     phase = reason;
     sync?.close();
     sync = undefined;
     currentRole = undefined;
     doc.off('update', local);
     hub.off('ReceiveUpdate', receive);
+    hub.off('ReceiveAwareness', presence.receive);
     hub.off('AccessChanged', access);
     if (reason !== 'closed') publish(error);
     try {
@@ -127,10 +133,19 @@ export function createSignalRYjsProvider(
       displayName = state.displayName;
       session.initialize(state);
       phase = 'ready';
+      presence.start(displayName);
       publish();
     } catch (error) {
       if (sync === session) fail(error);
     }
+  }
+
+  function hide() {
+    presence.stop(true);
+  }
+
+  function show(event: PageTransitionEvent) {
+    if (event.persisted && phase === 'ready') presence.start(displayName);
   }
 
   async function start() {
@@ -138,9 +153,13 @@ export function createSignalRYjsProvider(
     started = true;
     doc.on('update', local);
     hub.on('ReceiveUpdate', receive);
+    hub.on('ReceiveAwareness', presence.receive);
+    window.addEventListener('pagehide', hide);
+    window.addEventListener('pageshow', show);
     hub.on('AccessChanged', access);
     hub.onreconnecting(() => {
       if (closed) return;
+      presence.stop(false);
       sync?.close();
       sync = undefined;
       currentRole = undefined;
@@ -170,5 +189,5 @@ export function createSignalRYjsProvider(
     }
   }
 
-  return { doc, start, destroy };
+  return { doc, awareness: presence.awareness, start, destroy };
 }

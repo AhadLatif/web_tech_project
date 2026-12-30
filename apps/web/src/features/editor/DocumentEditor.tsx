@@ -2,6 +2,10 @@ import { useLayoutEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import { type Editor, EditorContent, useEditor, useEditorState } from '@tiptap/react';
+import CollaborationCaret from '@tiptap/extension-collaboration-caret';
+import type { Awareness } from 'y-protocols/awareness';
+import { Collaborators } from './Collaborators';
+import { identity } from './providers/presence';
 import StarterKit from '@tiptap/starter-kit';
 import Collaboration from '@tiptap/extension-collaboration';
 import TextAlign from '@tiptap/extension-text-align';
@@ -25,7 +29,7 @@ import { DocumentTitle } from './DocumentTitle';
 import { EditorToolbar, Tool } from './EditorToolbar';
 import './editor.css';
 
-type LiveDocument = { id: string; doc: Doc; state: SyncState };
+type LiveDocument = { id: string; demo: boolean; doc: Doc; awareness: Awareness; state: SyncState };
 
 const example = import.meta.env.DEV
   ? `
@@ -116,6 +120,7 @@ export function DocumentEditor({ live }: { live?: LiveDocument }) {
   const writable = live ? live.state.canEdit : import.meta.env.DEV;
   const editable = writable && !preview;
   const doc = live?.doc;
+  const awareness = live?.awareness;
   const editor = useEditor(
     {
       immediatelyRender: false,
@@ -135,11 +140,19 @@ export function DocumentEditor({ live }: { live?: LiveDocument }) {
         FontFamily,
         FontSize,
         TextAlign.configure({ types: ['heading', 'paragraph'] }),
-        ...(doc ? [Collaboration.configure({ document: doc })] : []),
+        ...(doc && awareness
+          ? [
+              Collaboration.configure({ document: doc }),
+              CollaborationCaret.configure({
+                provider: { awareness },
+                user: awareness.getLocalState()?.user ?? identity(live.state.displayName, doc.clientID),
+              }),
+            ]
+          : []),
       ],
       content: doc ? undefined : example,
     },
-    [doc],
+    [doc, awareness],
   );
 
   useLayoutEffect(() => {
@@ -173,10 +186,20 @@ export function DocumentEditor({ live }: { live?: LiveDocument }) {
             <span className="rounded-lg bg-primary p-1.5 text-white">
               <FileText size={20} />
             </span>
-            <DocumentTitle id={live?.id} editable={editable} />
+            {live?.demo ? (
+              <span className="truncate text-sm font-semibold">Shared scratchpad</span>
+            ) : (
+              <DocumentTitle id={live?.id} editable={editable} />
+            )}
           </div>
           <div className="order-last flex w-full justify-center sm:order-none sm:w-auto sm:mr-3">
-            <SyncStatus state={live?.state} />
+            {live?.demo ? (
+              <span role="status" className="text-xs text-muted">
+                Local demo · resets when all tabs close
+              </span>
+            ) : (
+              <SyncStatus state={live?.state} />
+            )}
           </div>
           <Tool icon={Printer} label="Print document" onClick={() => window.print()} />
           {writable && (
@@ -185,14 +208,7 @@ export function DocumentEditor({ live }: { live?: LiveDocument }) {
               {preview ? 'Edit' : 'Preview'}
             </Button>
           )}
-          {live && (
-            <span
-              title={live.state.displayName}
-              className="grid size-8 place-items-center rounded-full bg-indigo-100 text-sm font-semibold text-primary"
-            >
-              {live.state.displayName.slice(0, 1).toUpperCase()}
-            </span>
-          )}
+          {awareness && <Collaborators awareness={awareness} />}
         </div>
         {editable && <EditorToolbar editor={editor} />}
         {live?.state.phase === 'ready' && !writable && (

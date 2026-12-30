@@ -12,15 +12,14 @@ const initial = {
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const close of cleanups.splice(0)) await close();
+  vi.useRealTimers();
 });
 
 function client() {
   const hub = {
     start: vi.fn(async () => {}),
     stop: vi.fn(async () => {}),
-    invoke: vi
-      .fn<(method: string, ...args: string[]) => Promise<unknown>>()
-      .mockResolvedValue(initial),
+    invoke: vi.fn<(method: string, ...args: string[]) => Promise<unknown>>().mockResolvedValue(initial),
     on: vi.fn(),
     off: vi.fn(),
     onclose: vi.fn(),
@@ -41,6 +40,8 @@ function client() {
     hub,
     emit,
     sent,
+    presence: () =>
+      hub.invoke.mock.calls.filter(([method]) => method === 'SendAwareness').map((call) => call[2]),
     text: provider.doc.getText('body'),
     state: () => states.at(-1)!,
   };
@@ -123,9 +124,7 @@ it('reports an unacknowledged write instead of showing saved', async () => {
   await c.start();
   c.hub.invoke.mockRejectedValueOnce(new Error('Forbidden'));
   c.text.insert(0, 'local');
-  await vi.waitFor(() =>
-    expect(c.state()).toMatchObject({ phase: 'error', canEdit: false, pending: 1 }),
-  );
+  await vi.waitFor(() => expect(c.state()).toMatchObject({ phase: 'error', canEdit: false, pending: 1 }));
 });
 
 it('fails closed on malformed updates', async () => {
@@ -143,7 +142,8 @@ it('removes listeners and leaves the document only once', async () => {
   await c.destroy();
   expect(c.hub.start).toHaveBeenCalledOnce();
   expect(c.hub.invoke).toHaveBeenCalledWith('LeaveDocument', 'doc1');
-  expect(c.hub.off).toHaveBeenCalledTimes(2);
+  expect(c.hub.off).toHaveBeenCalledTimes(3);
+  expect(c.hub.off).toHaveBeenCalledWith('ReceiveAwareness', expect.any(Function));
   expect(c.hub.stop).toHaveBeenCalledOnce();
 });
 
@@ -170,4 +170,133 @@ it('ignores a late join from the old connection', async () => {
   resolveOld(initial);
   await first;
   expect(c.state()).toMatchObject({ role: 'Viewer', canEdit: false });
+});
+
+it('introduces a new viewer and sends presence without saving a document edit', async () => {
+  vi.useFakeTimers();
+  const a = client(),
+    b = client();
+  b.hub.invoke.mockResolvedValueOnce({ ...initial, displayName: 'Ahad', effectiveRole: 'Viewer' });
+  await a.start();
+  await b.start();
+  a.emit('ReceiveAwareness', b.presence()[0]);
+  expect(a.awareness.getStates().get(b.doc.clientID)?.user.name).toBe('Ahad');
+  vi.advanceTimersByTime(50);
+  b.emit('ReceiveAwareness', a.presence().at(-1)!);
+  expect(b.awareness.getStates().get(a.doc.clientID)?.user.name).toBe('Ahmed');
+  vi.advanceTimersByTime(50);
+  a.emit('ReceiveAwareness', b.presence().at(-1)!);
+  expect(a.awareness.getLocalState()?.user.color).not.toBe(b.awareness.getLocalState()?.user.color);
+  expect(b.sent()).toHaveLength(0);
+  expect(b.state()).toMatchObject({ canEdit: false, phase: 'ready', pending: 0 });
+});
+
+it('coalesces cursor motion, ignores stale updates and never echoes remote selections', async () => {
+  vi.useFakeTimers();
+  const a = client(),
+    b = client();
+  await a.start();
+  await b.start();
+  // Set distinct colors to isolate cursor traffic from color negotiation.
+  a.awareness.setLocalStateField('user', { name: 'Ahmad', color: '#be185d' });
+  b.awareness.setLocalStateField('user', { name: 'Ahad', color: '#0f766e' });
+  const anchor = { tname: 'default', assoc: 0 };
+  for (let i = 0; i < 25; i++) {
+    a.awareness.setLocalStateField('cursor', { anchor, head: { ...anchor, item: { client: 1, clock: i } } });
+  }
+  expect(a.presence()).toHaveLength(1);
+  vi.advanceTimersByTime(50);
+  expect(a.presence()).toHaveLength(2);
+  const selection = a.presence()[1];
+  b.emit('ReceiveAwareness', selection);
+  expect(b.awareness.getStates().get(a.doc.clientID)?.cursor.head.item.clock).toBe(24);
+  a.awareness.setLocalStateField('cursor', null);
+  vi.advanceTimersByTime(50);
+  b.emit('ReceiveAwareness', a.presence()[2]);
+  b.emit('ReceiveAwareness', selection);
+  vi.advanceTimersByTime(100);
+  expect(b.awareness.getStates().get(a.doc.clientID)?.cursor).toBeNull();
+  expect(b.presence()).toHaveLength(2);
+  expect(a.sent()).toHaveLength(0);
+  expect(b.sent()).toHaveLength(0);
+});
+
+it('sends a departure before leaving and cancels pending cursor events', async () => {
+  vi.useFakeTimers();
+  const a = client(),
+    b = client();
+  await a.start();
+  await b.start();
+  b.emit('ReceiveAwareness', a.presence()[0]);
+  a.awareness.setLocalStateField('cursor', null);
+  await a.destroy();
+  expect(a.hub.invoke.mock.calls.slice(-2).map((call) => call[0])).toEqual([
+    'SendAwareness',
+    'LeaveDocument',
+  ]);
+  b.emit('ReceiveAwareness', a.presence().at(-1)!);
+  expect(b.awareness.getStates().has(a.doc.clientID)).toBe(false);
+  vi.advanceTimersByTime(200);
+  expect(a.presence()).toHaveLength(2);
+});
+
+it('expires silent peers even if a browser disconnects without sending leave', async () => {
+  vi.useFakeTimers();
+  const a = client(),
+    b = client();
+  await a.start();
+  await b.start();
+  a.emit('ReceiveAwareness', b.presence()[0]);
+  expect(a.awareness.getStates().size).toBe(2);
+  // lib0 captures Date.now at import time, before Vitest installs the fake clock.
+  a.awareness.meta.get(b.doc.clientID)!.lastUpdated -= 31000;
+  vi.advanceTimersByTime(3000);
+  expect(a.awareness.getStates().size).toBe(1);
+  expect(a.awareness.getLocalState()?.user.name).toBe('Ahmed');
+});
+
+it('clears stale presence on disconnect, rejoins and stops publishing after revocation', async () => {
+  vi.useFakeTimers();
+  const a = client(),
+    b = client();
+  await a.start();
+  await b.start();
+  a.emit('ReceiveAwareness', b.presence()[0]);
+  a.hub.onreconnecting.mock.calls[0][0]();
+  expect(a.awareness.getStates().size).toBe(0);
+  vi.advanceTimersByTime(200);
+  expect(a.presence()).toHaveLength(1);
+  await a.hub.onreconnected.mock.calls[0][0]();
+  expect(a.presence()).toHaveLength(2);
+  a.emit('AccessChanged', 'None');
+  a.emit('ReceiveAwareness', b.presence()[0]);
+  vi.advanceTimersByTime(20000);
+  expect(a.awareness.getStates().size).toBe(0);
+  expect(a.presence()).toHaveLength(2);
+});
+
+it('ignores invalid base64, oversized packets, unsafe colors and spoofed local presence', async () => {
+  vi.useFakeTimers();
+  const a = client(),
+    b = client();
+  await a.start();
+  await b.start();
+  for (const value of ['!', 'AA==', btoa('x'.repeat(16385)), a.presence()[0]]) {
+    a.emit('ReceiveAwareness', value);
+  }
+  b.awareness.setLocalStateField('user', { name: 'Someone', color: 'red;display:none' });
+  vi.advanceTimersByTime(50);
+  a.emit('ReceiveAwareness', b.presence()[1]);
+  expect(a.awareness.getStates().size).toBe(1);
+  expect(a.awareness.getLocalState()?.user.name).toBe('Ahmed');
+  expect(a.state().phase).toBe('ready');
+});
+
+it('keeps saving edits when the server cannot deliver presence', async () => {
+  const a = client();
+  a.hub.invoke.mockResolvedValueOnce(initial).mockRejectedValueOnce(new Error('Awareness offline'));
+  await a.start();
+  a.text.insert(0, 'Still editable');
+  await vi.waitFor(() => expect(a.state()).toMatchObject({ phase: 'ready', pending: 0 }));
+  expect(a.sent()).toHaveLength(1);
 });
