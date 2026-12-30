@@ -1,0 +1,174 @@
+import { HubConnectionBuilder, type HubConnection } from '@microsoft/signalr';
+import * as Y from 'yjs';
+import { z } from 'zod';
+import { DocumentSync, type DocumentRole } from '../documentSync';
+
+const role = z.enum(['Owner', 'Editor', 'Viewer', 'None']);
+const initialSync = z.object({
+  snapshot: z.string().nullable(),
+  updates: z.array(z.string()),
+  effectiveRole: role,
+  displayName: z.string(),
+  latestSeq: z.number().int().nonnegative(),
+});
+
+type Hub = Pick<
+  HubConnection,
+  'on' | 'off' | 'start' | 'stop' | 'onclose' | 'onreconnecting' | 'onreconnected'
+> & { invoke(method: string, ...args: string[]): Promise<unknown> };
+
+export type SyncState = {
+  phase: 'connecting' | 'ready' | 'reconnecting' | 'revoked' | 'error' | 'closed';
+  role: DocumentRole;
+  displayName: string;
+  canEdit: boolean;
+  pending: number;
+  error?: string;
+};
+
+// One provider owns one Y.Doc and one SignalR connection for its entire lifetime.
+export function createSignalRYjsProvider(
+  docId: string,
+  notify: (state: SyncState) => void,
+  hub: Hub = new HubConnectionBuilder().withUrl('/hubs/documents').withAutomaticReconnect().build(),
+) {
+  const doc = new Y.Doc();
+  let sync: DocumentSync | undefined;
+  let currentRole: DocumentRole | undefined;
+  let phase: SyncState['phase'] = 'connecting';
+  let displayName = '';
+  let pending = 0;
+  let started = false;
+  let closed = false;
+  let destroyed = false;
+
+  function publish(error?: string) {
+    notify({
+      phase,
+      role: currentRole ?? 'None',
+      displayName,
+      pending,
+      error,
+      canEdit: phase === 'ready' && !!sync?.canEdit,
+    });
+  }
+
+  async function end(reason: 'revoked' | 'closed' | 'error', error?: string) {
+    if (closed) return;
+    closed = true;
+    const leave = phase === 'ready' && reason === 'closed';
+    phase = reason;
+    sync?.close();
+    sync = undefined;
+    currentRole = undefined;
+    doc.off('update', local);
+    hub.off('ReceiveUpdate', receive);
+    hub.off('AccessChanged', access);
+    if (reason !== 'closed') publish(error);
+    try {
+      if (leave) await hub.invoke('LeaveDocument', docId);
+    } finally {
+      await hub.stop();
+    }
+  }
+
+  function fail(error: unknown) {
+    void end('error', error instanceof Error ? error.message : 'Sync failed').catch(console.error);
+  }
+
+  function local(bytes: Uint8Array, origin: unknown) {
+    if (origin === 'remote' || closed) return;
+    if (!sync?.canEdit) return fail(new Error('Local change while read-only. Reload required.'));
+    pending++;
+    const sent = sync.forwardUpdate(bytes, origin);
+    publish();
+    void sent.then(() => {
+      pending--;
+      if (!closed) publish();
+    }, fail);
+  }
+
+  function receive(data: string) {
+    try {
+      sync?.receiveUpdate(data);
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  function access(value: unknown) {
+    if (!sync) return;
+    const parsed = role.safeParse(value);
+    currentRole = parsed.success ? parsed.data : 'None';
+    sync.accessChanged(currentRole);
+    if (currentRole === 'None') {
+      void end('revoked').catch(console.error);
+    } else {
+      publish();
+    }
+  }
+
+  async function join() {
+    if (closed) return;
+    currentRole = undefined;
+    const session = new DocumentSync(docId, {
+      apply: (bytes, origin) => Y.applyUpdate(doc, bytes, origin),
+      send: async (id, data) => {
+        await hub.invoke('SendUpdate', id, data);
+      },
+    });
+    sync = session;
+    try {
+      const result = await hub.invoke('JoinDocument', docId);
+      if (sync !== session) return; // An old connection may finish after a new join.
+      const state = initialSync.parse(result);
+      if (state.effectiveRole === 'None') return access('None');
+      currentRole ??= state.effectiveRole;
+      displayName = state.displayName;
+      session.initialize(state);
+      phase = 'ready';
+      publish();
+    } catch (error) {
+      if (sync === session) fail(error);
+    }
+  }
+
+  async function start() {
+    if (started || closed) return;
+    started = true;
+    doc.on('update', local);
+    hub.on('ReceiveUpdate', receive);
+    hub.on('AccessChanged', access);
+    hub.onreconnecting(() => {
+      if (closed) return;
+      sync?.close();
+      sync = undefined;
+      currentRole = undefined;
+      phase = 'reconnecting';
+      publish();
+    });
+    hub.onreconnected(join);
+    hub.onclose((error) => {
+      if (!closed) fail(error ?? new Error('Connection closed'));
+    });
+    publish();
+    try {
+      await hub.start();
+      await join();
+    } catch (error) {
+      fail(error);
+    }
+  }
+
+  async function destroy() {
+    if (destroyed) return;
+    destroyed = true;
+    try {
+      await end('closed');
+    } finally {
+      doc.destroy();
+    }
+  }
+
+  return { doc, start, destroy };
+}
