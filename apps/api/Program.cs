@@ -2,6 +2,7 @@ using Api.Common;
 using Api.Data;
 using Api.Data.Entities;
 using Api.Features.Collaboration;
+using Api.Features.Documents;
 using Api.Features.Sharing;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
@@ -107,6 +108,9 @@ builder.Services.AddScoped<ICollaborationRepository, CollaborationRepository>();
 builder.Services.AddScoped<IDocumentAccessNotifier, DocumentAccessNotifier>();
 builder.Services.AddScoped<IPermissionRepository, PermissionRepository>();
 builder.Services.AddScoped<ISharingService, SharingService>();
+
+builder.Services.AddScoped<IDocumentRepository, DocumentRepository>();
+builder.Services.AddScoped<IDocumentService, DocumentService>();
 
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddProblemDetails();
