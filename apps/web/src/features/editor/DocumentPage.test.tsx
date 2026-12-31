@@ -144,6 +144,7 @@ it('keeps the unsaved copy readable after a failed write', () => {
   expect(screen.getByRole('alert')).toHaveTextContent('Copy your text');
   expect(body()).toHaveAttribute('contenteditable', 'false');
   expect(screen.queryByText('Saved')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Download draft (.txt)' })).toBeInTheDocument();
 });
 
 it('renames a document with the metadata API only for signed-in editors', async () => {
