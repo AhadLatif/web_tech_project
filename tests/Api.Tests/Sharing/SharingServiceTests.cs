@@ -1,5 +1,6 @@
 using Api.Common;
 using Api.Data.Entities;
+using Api.Features.Collaboration;
 using Api.Features.Sharing;
 using Xunit;
 
@@ -33,7 +34,7 @@ public sealed class SharingServiceTests
     [InlineData("Outsider")]
     public async Task ManageSharing_AsNonOwner_ThrowsForbiddenException(string actor)
     {
-        var (service, _, _) = CreateFixture();
+        var (service, _, notifier) = CreateFixture();
         var callerId = actor switch
         {
             "Editor" => _editorId,
@@ -51,6 +52,9 @@ public sealed class SharingServiceTests
             _docId,
             new UpsertPermissionRequest { Email = "outsider@uni.edu", Role = "Viewer" }));
         await Assert.ThrowsAsync<ForbiddenException>(() => service.RemovePermissionAsync(callerId, _docId, _viewerId));
+
+        Assert.Empty(notifier.SyncedDocuments);
+        Assert.Empty(notifier.SyncedUsers);
     }
 
     [Fact]
@@ -79,7 +83,7 @@ public sealed class SharingServiceTests
         string visibility,
         string publicRole)
     {
-        var (service, repo, _) = CreateFixture();
+        var (service, repo, notifier) = CreateFixture();
 
         var result = await service.UpdateVisibilityAsync(
             _ownerId,
@@ -90,6 +94,7 @@ public sealed class SharingServiceTests
         Assert.Equal(publicRole, result.PublicRole);
         Assert.Equal(visibility, repo.Document.Visibility.ToString());
         Assert.Equal(publicRole, repo.Document.PublicRole.ToString());
+        Assert.Contains(_docId, notifier.SyncedDocuments);
     }
 
     [Theory]
@@ -102,18 +107,20 @@ public sealed class SharingServiceTests
         string visibility,
         string publicRole)
     {
-        var (service, _, _) = CreateFixture();
+        var (service, _, notifier) = CreateFixture();
 
         await Assert.ThrowsAsync<DomainValidationException>(() => service.UpdateVisibilityAsync(
             _ownerId,
             _docId,
             new UpdateVisibilityRequest { Visibility = visibility, PublicRole = publicRole }));
+
+        Assert.Empty(notifier.SyncedDocuments);
     }
 
     [Fact]
     public async Task UpsertPermissionAsync_NewUserAndRoleUpgrade_CreatesThenUpdatesPermission()
     {
-        var (service, _, _) = CreateFixture();
+        var (service, _, notifier) = CreateFixture();
 
         var created = await service.UpsertPermissionAsync(
             _ownerId,
@@ -130,6 +137,7 @@ public sealed class SharingServiceTests
 
         Assert.Equal(_outsiderId, updated.UserId);
         Assert.Equal("Editor", updated.Role);
+        Assert.Equal(2, notifier.SyncedUsers.Count(entry => entry == (_docId, _outsiderId)));
     }
 
     [Fact]
@@ -156,10 +164,11 @@ public sealed class SharingServiceTests
     [Fact]
     public async Task RemovePermissionAsync_ValidCollaborator_RemovesRowAndRejectsMissingOrOwner()
     {
-        var (service, repo, _) = CreateFixture();
+        var (service, repo, notifier) = CreateFixture();
 
         await service.RemovePermissionAsync(_ownerId, _docId, _viewerId);
         Assert.DoesNotContain(repo.Document.Permissions, p => p.UserId == _viewerId);
+        Assert.Contains((_docId, _viewerId), notifier.SyncedUsers);
 
         // Removing the same user a second time returns NotFoundException (404).
         await Assert.ThrowsAsync<NotFoundException>(() => service.RemovePermissionAsync(_ownerId, _docId, _viewerId));
@@ -168,7 +177,7 @@ public sealed class SharingServiceTests
         await Assert.ThrowsAsync<DomainValidationException>(() => service.RemovePermissionAsync(_ownerId, _docId, _ownerId));
     }
 
-    private (SharingService Service, InMemoryPermissionRepository Repo, FakeAccessService Access) CreateFixture()
+    private (SharingService Service, InMemoryPermissionRepository Repo, FakeDocumentAccessNotifier Notifier) CreateFixture()
     {
         var owner = CreateUser(_ownerId, "owner@uni.edu", "Ali Owner");
         var editor = CreateUser(_editorId, "editor@uni.edu", "Sara Editor");
@@ -205,7 +214,8 @@ public sealed class SharingServiceTests
 
         var repo = new InMemoryPermissionRepository(doc, [owner, editor, viewer, outsider]);
         var access = new FakeAccessService(doc);
-        return (new SharingService(repo, access), repo, access);
+        var notifier = new FakeDocumentAccessNotifier();
+        return (new SharingService(repo, access, notifier), repo, notifier);
     }
 
     private static ApplicationUser CreateUser(Guid id, string email, string displayName) => new()
@@ -313,7 +323,15 @@ internal sealed class FakeAccessService(Document document) : IDocumentAccessServ
             var perm = document.Permissions.FirstOrDefault(p => p.UserId == userId.Value);
             if (perm is not null)
             {
-                return Task.FromResult(perm.Role == DocumentRole.Editor ? EffectiveRole.Editor : EffectiveRole.Viewer);
+                if (perm.Role == DocumentRole.Editor)
+                {
+                    return Task.FromResult(EffectiveRole.Editor);
+                }
+
+                return Task.FromResult(
+                    document.Visibility == DocumentVisibility.Public && document.PublicRole == DocumentRole.Editor
+                        ? EffectiveRole.Editor
+                        : EffectiveRole.Viewer);
             }
         }
 
@@ -328,6 +346,24 @@ internal sealed class FakeAccessService(Document document) : IDocumentAccessServ
         }
 
         return Task.FromResult(EffectiveRole.None);
+    }
+}
+
+internal sealed class FakeDocumentAccessNotifier : IDocumentAccessNotifier
+{
+    public List<(Guid DocumentId, Guid UserId)> SyncedUsers { get; } = [];
+    public List<Guid> SyncedDocuments { get; } = [];
+
+    public Task SyncUserAccessAsync(Guid documentId, Guid userId, CancellationToken ct = default)
+    {
+        SyncedUsers.Add((documentId, userId));
+        return Task.CompletedTask;
+    }
+
+    public Task SyncDocumentAccessAsync(Guid documentId, CancellationToken ct = default)
+    {
+        SyncedDocuments.Add(documentId);
+        return Task.CompletedTask;
     }
 }
 

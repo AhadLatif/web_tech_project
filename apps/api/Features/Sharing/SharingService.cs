@@ -1,5 +1,6 @@
 using Api.Common;
 using Api.Data.Entities;
+using Api.Features.Collaboration;
 
 namespace Api.Features.Sharing;
 
@@ -15,7 +16,8 @@ public interface ISharingService
 
 public sealed class SharingService(
     IPermissionRepository permissionRepository,
-    IDocumentAccessService accessService) : ISharingService
+    IDocumentAccessService accessService,
+    IDocumentAccessNotifier accessNotifier) : ISharingService
 {
     public async Task<SharingSettingsDto> GetSharingAsync(
         Guid callerUserId,
@@ -83,8 +85,9 @@ public sealed class SharingService(
 
         await permissionRepository.UpdateVisibilityAsync(document, visibility, publicRole, ct);
 
-        // Live SignalR revocation hook will notify active connections via IHubContext<DocumentHub>
-        // once DocumentHub and DocumentConnectionTracker are added in the collaboration slice.
+        // Recompute roles for all active SignalR connections on this document (guests and link visitors)
+        // so tightening visibility immediately downgrades or evicts affected sessions.
+        await accessNotifier.SyncDocumentAccessAsync(documentId, ct);
 
         return new VisibilityResponseDto(visibility.ToString(), publicRole.ToString());
     }
@@ -127,7 +130,8 @@ public sealed class SharingService(
             callerUserId,
             ct);
 
-        // Live SignalR role-change hook (e.g., Editor downgraded to Viewer) will notify active connections here.
+        // Push any live role change (e.g., Editor downgraded to Viewer) to this user's active tabs.
+        await accessNotifier.SyncUserAccessAsync(documentId, targetUser.Id, ct);
 
         return MapPermission(permission, targetUser);
     }
@@ -154,8 +158,8 @@ public sealed class SharingService(
             throw new NotFoundException("Collaborator permission was not found.");
         }
 
-        // Live SignalR revocation hook will push AccessChanged("None") and remove the user's connections
-        // from the document group once DocumentHub is wired up.
+        // Recompute the removed user's effective role and evict their live connections if access dropped to None.
+        await accessNotifier.SyncUserAccessAsync(documentId, targetUserId, ct);
     }
 
     private async Task EnsureOwnerAsync(Guid callerUserId, Guid documentId, CancellationToken ct)

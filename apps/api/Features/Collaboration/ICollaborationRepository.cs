@@ -10,4 +10,9 @@ public interface ICollaborationRepository
 
     Task<long> AppendAsync(
         Guid documentId, Guid? actorUserId, byte[] update, CancellationToken ct = default);
+
+    Task<bool> SaveSnapshotAsync(
+        Guid documentId, byte[] snapshot, long upToSeq, CancellationToken ct = default);
+
+    Task<string?> GetUserDisplayNameAsync(Guid userId, CancellationToken ct = default);
 }
