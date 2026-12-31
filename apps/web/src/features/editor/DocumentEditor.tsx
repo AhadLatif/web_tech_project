@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import type { Doc } from 'yjs';
 import { Button } from '@/components/ui/button';
+import { ShareDialog } from '@/features/sharing/ShareDialog';
 import type { SyncState } from './providers/SignalRYjsProvider';
 import { DocumentTitle } from './DocumentTitle';
 import { EditorToolbar, Tool } from './EditorToolbar';
@@ -117,6 +118,27 @@ function SyncStatus({ state }: { state?: SyncState }) {
 
 export function DocumentEditor({ live }: { live?: LiveDocument }) {
   const [preview, setPreview] = useState(false);
+  const [ownerDocId, setOwnerDocId] = useState<string | null>(null);
+  const activeDocId = live && !live.demo ? live.id : null;
+  const isReadyOwner = Boolean(
+    activeDocId && live?.state.phase === 'ready' && live.state.role === 'Owner',
+  );
+  // Keep ShareDialog mounted across brief SignalR reconnects for a confirmed Owner;
+  // clear as soon as the document changes, reconnect settles to non-Owner, or access is revoked.
+  if (isReadyOwner && ownerDocId !== activeDocId) {
+    setOwnerDocId(activeDocId);
+  } else if (
+    ownerDocId !== null &&
+    (!activeDocId ||
+      ownerDocId !== activeDocId ||
+      (live?.state.phase === 'ready' && !isReadyOwner) ||
+      live?.state.phase === 'revoked')
+  ) {
+    setOwnerDocId(null);
+  }
+  const showShare =
+    Boolean(activeDocId) &&
+    (isReadyOwner || (live?.state.phase === 'reconnecting' && ownerDocId === activeDocId));
   const writable = live ? live.state.canEdit : import.meta.env.DEV;
   const editable = writable && !preview;
   const doc = live?.doc;
@@ -208,6 +230,7 @@ export function DocumentEditor({ live }: { live?: LiveDocument }) {
               {preview ? 'Edit' : 'Preview'}
             </Button>
           )}
+          {showShare && activeDocId && <ShareDialog documentId={activeDocId} />}
           {awareness && <Collaborators awareness={awareness} />}
         </div>
         {editable && <EditorToolbar editor={editor} />}
