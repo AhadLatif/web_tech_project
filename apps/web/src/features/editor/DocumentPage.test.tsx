@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
+import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from 'y-protocols/awareness';
 import { apiRequest } from '@/lib/apiClient';
 import DocumentPage from './DocumentPage';
 import { createSignalRYjsProvider, type SyncState } from './providers/SignalRYjsProvider';
@@ -20,13 +21,15 @@ const editor: SyncState = {
 const viewer: SyncState = { ...editor, canEdit: false, role: 'Viewer' };
 let publish: (state: SyncState) => void;
 let doc: Y.Doc;
+let awareness: Awareness;
 const destroy = vi.fn(async () => doc.destroy());
 
 beforeEach(() => {
   doc = new Y.Doc();
   vi.mocked(createSignalRYjsProvider).mockImplementation((_id, notify) => {
     publish = notify;
-    return { doc, start: async () => {}, destroy };
+    awareness = new Awareness(doc);
+    return { doc, awareness, start: async () => {}, destroy };
   });
   vi.mocked(apiRequest).mockImplementation(async (path) =>
     path === '/api/auth/me' ? { id: 'user' } : { title: 'Week one' },
@@ -167,4 +170,27 @@ it('keeps the title read-only for guest editors', async () => {
   update(editor);
   expect(await screen.findByDisplayValue('Public notes')).toHaveAttribute('readonly');
   expect(body()).toHaveAttribute('contenteditable', 'true');
+});
+
+it('shows a remote collaborator joining and leaving while the viewer stays read-only', () => {
+  open();
+  update(viewer);
+  expect(screen.getByRole('button', { name: '1 person here' })).toBeInTheDocument();
+  const remote = new Awareness(new Y.Doc());
+  const announce = () => {
+    const bytes = encodeAwarenessUpdate(remote, [remote.clientID]);
+    act(() => applyAwarenessUpdate(awareness, bytes, 'remote'));
+  };
+  try {
+    remote.setLocalState({ user: { name: 'Ahad Latif', color: '#047857' } });
+    announce();
+    expect(screen.getByRole('button', { name: '2 people here' })).toHaveTextContent('AL');
+    expect(screen.getByTitle('Ahad Latif')).toBeInTheDocument();
+    remote.setLocalState(null);
+    announce();
+    expect(screen.queryByTitle('Ahad Latif')).toBeNull();
+    expect(body()).toHaveAttribute('contenteditable', 'false');
+  } finally {
+    remote.doc.destroy();
+  }
 });
