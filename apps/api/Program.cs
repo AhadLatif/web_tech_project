@@ -1,6 +1,7 @@
 using Api.Common;
 using Api.Data;
 using Api.Data.Entities;
+using Api.Features.Collaboration;
 using Api.Features.Sharing;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
@@ -100,7 +101,10 @@ if (!string.IsNullOrWhiteSpace(googleOptions?.ClientId) &&
     });
 }
 
+builder.Services.AddSingleton<DocumentConnectionTracker>();
 builder.Services.AddScoped<IDocumentAccessService, DocumentAccessService>();
+builder.Services.AddScoped<ICollaborationRepository, CollaborationRepository>();
+builder.Services.AddScoped<IDocumentAccessNotifier, DocumentAccessNotifier>();
 builder.Services.AddScoped<IPermissionRepository, PermissionRepository>();
 builder.Services.AddScoped<ISharingService, SharingService>();
 
@@ -109,7 +113,9 @@ builder.Services.AddProblemDetails();
 builder.Services.AddControllers();
 builder.Services.AddSignalR(options =>
 {
-    options.MaximumReceiveMessageSize = 300 * 1024; // 300 KB cap (Yjs updates capped at 256 KB)
+    // Allow 2 MB frames so Base64-encoded 256 KB updates (~341 KB) and 1 MB snapshots (~1.33 MB)
+    // reach DocumentHub cleanly, where strict per-method binary limits are enforced.
+    options.MaximumReceiveMessageSize = 2 * 1024 * 1024;
 });
 builder.Services.AddOpenApi();
 
@@ -151,11 +157,30 @@ else
 
 app.UseRouting();
 app.UseCors("Frontend");
+
+// Browsers do not enforce CORS on raw WebSocket handshakes, so enforce Origin matching
+// explicitly on /hubs WebSocket upgrades to block same-site cross-origin hijacking.
+app.Use(async (context, next) =>
+{
+    if (context.Request.Path.StartsWithSegments("/hubs") && context.WebSockets.IsWebSocketRequest)
+    {
+        var requestOrigin = context.Request.Headers.Origin.ToString();
+        if (!IsAllowedWebSocketOrigin(requestOrigin, frontendOrigin))
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+    }
+
+    await next();
+});
+
 app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
 app.MapControllers();
+app.MapHub<DocumentHub>("/hubs/documents");
 
 if (!app.Environment.IsDevelopment())
 {
@@ -169,6 +194,27 @@ if (app.Environment.IsDevelopment() &&
 }
 
 app.Run();
+
+static bool IsAllowedWebSocketOrigin(string? requestOrigin, string allowedOrigin)
+{
+    if (string.IsNullOrWhiteSpace(requestOrigin))
+    {
+        return false;
+    }
+
+    if (Uri.TryCreate(requestOrigin, UriKind.Absolute, out var requestUri) &&
+        Uri.TryCreate(allowedOrigin, UriKind.Absolute, out var allowedUri))
+    {
+        return string.Equals(requestUri.Scheme, allowedUri.Scheme, StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(requestUri.Host, allowedUri.Host, StringComparison.OrdinalIgnoreCase) &&
+               requestUri.Port == allowedUri.Port;
+    }
+
+    return string.Equals(
+        requestOrigin.TrimEnd('/'),
+        allowedOrigin.TrimEnd('/'),
+        StringComparison.OrdinalIgnoreCase);
+}
 
 public partial class Program;
 
