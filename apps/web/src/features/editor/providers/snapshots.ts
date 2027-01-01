@@ -1,7 +1,7 @@
 import * as Y from 'yjs';
 import type { InitialSync } from '../documentSync';
 
-const threshold = 100;
+const minimum = 100;
 const limit = 1024 * 1024;
 
 function encodeSnapshot(state: InitialSync) {
@@ -33,7 +33,9 @@ export function createSnapshots(
   writable: () => boolean,
   load: () => Promise<InitialSync>,
   save: (payload: string, seq: number) => Promise<unknown>,
+  threshold = minimum + Math.floor(Math.random() * 21),
 ) {
+
   let baseline = 0;
   let count = 0;
   let busy = false;
@@ -50,8 +52,11 @@ export function createSnapshots(
       const state = initial ?? (await load());
       if (!writable() || state.latestSeq < baseline) return;
       baseline = state.latestSeq;
-      if (state.updates.length < threshold) {
-        count += state.updates.length;
+      if (state.updates.length < minimum) {
+        // ACKs lack IDs and may already be in this read. Only newer broadcasts
+        // are provably separate. Wait for another edit before refreshing again.
+        for (const seq of seen) if (seq <= baseline) seen.delete(seq);
+        count = Math.min(threshold - 1, Math.max(count, state.updates.length + seen.size));
         return;
       }
       if (state.latestSeq === 0 || !['Owner', 'Editor'].includes(state.effectiveRole)) return;

@@ -43,6 +43,8 @@ export function createSignalRYjsProvider(
   const outbox = new Set<Uint8Array>();
   let snapshots: ReturnType<typeof createSnapshots> | undefined;
   const duringJoin = new Set<number>();
+  let roleVersion = 0;
+  let wasEditable = false;
   let started = false;
   let closed = false;
   let destroyed = false;
@@ -69,6 +71,8 @@ export function createSignalRYjsProvider(
     sync?.close();
     sync = undefined;
     currentRole = undefined;
+    snapshots = undefined;
+    duringJoin.clear();
     doc.off('update', local);
     hub.off('ReceiveUpdate', receive);
     hub.off('ReceiveAwareness', presence.receive);
@@ -101,8 +105,10 @@ export function createSignalRYjsProvider(
 
   function local(bytes: Uint8Array, origin: unknown) {
     if (origin === 'remote' || closed) return;
-    if (!sync?.canEdit) return fail(new Error('Local change while read-only. Reload required.'));
+    // Yjs already applied this edit. React may still be locking the view.
     outbox.add(bytes);
+    if (phase === 'reconnecting' && wasEditable) return publish();
+    if (!sync?.canEdit) return fail(new Error('Local change while read-only. Reload required.'));
     transmit(sync, bytes);
     publish();
   }
@@ -121,6 +127,7 @@ export function createSignalRYjsProvider(
 
   function access(value: unknown) {
     if (!sync) return;
+    roleVersion++;
     const parsed = role.safeParse(value);
     currentRole = parsed.success ? parsed.data : 'None';
     sync.accessChanged(currentRole);
@@ -163,11 +170,12 @@ export function createSignalRYjsProvider(
           // JoinDocument is idempotent. A failed join can remove group membership,
           // so never continue to claim that a disconnected document is synced.
           try {
+            const version = roleVersion;
             const fresh = initialSync.parse(await hub.invoke('JoinDocument', docId));
             if (sync === session) {
               if (fresh.effectiveRole === 'None') access('None');
               else {
-                if (fresh.effectiveRole === 'Viewer') access('Viewer');
+                if (version === roleVersion && fresh.effectiveRole === 'Viewer') access('Viewer');
                 Y.transact(
                   doc,
                   () => {
@@ -218,7 +226,9 @@ export function createSignalRYjsProvider(
     hub.on('AccessChanged', access);
     hub.onreconnecting(() => {
       if (closed) return;
+      if (phase === 'ready') wasEditable = !!sync?.canEdit;
       snapshots = undefined;
+      duringJoin.clear();
       presence.stop(false);
       sync?.close();
       sync = undefined;

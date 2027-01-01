@@ -9,6 +9,11 @@ const initial = {
   effectiveRole: 'Editor',
   displayName: 'Ahmed',
 };
+// Pin the refresh threshold for exact sequence assertions.
+vi.mock(import('./snapshots'), async (original) => {
+  const { createSnapshots } = await original();
+  return { createSnapshots: (writable, load, save) => createSnapshots(writable, load, save, 100) };
+});
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const close of cleanups.splice(0)) await close();
@@ -442,4 +447,44 @@ it('keeps the editor usable if snapshot persistence fails', async () => {
   } finally {
     warn.mockRestore();
   }
+});
+
+it('queues a last keystroke during reconnect and replays it once after joining', async () => {
+  const c = client();
+  await c.start();
+  c.hub.onreconnecting.mock.calls[0][0]();
+  c.text.insert(0, 'draft');
+  expect(c.state()).toMatchObject({ phase: 'reconnecting', pending: 1, canEdit: false });
+  expect(c.sent()).toHaveLength(0);
+  expect(c.hub.stop).not.toHaveBeenCalled();
+  await c.hub.onreconnected.mock.calls[0][0]();
+  await vi.waitFor(() => expect(c.state()).toMatchObject({ phase: 'ready', pending: 0 }));
+  expect(c.sent()).toHaveLength(1);
+  expect(c.text.toString()).toBe('draft');
+});
+
+it('retains a late edit after a live downgrade without transmitting it', async () => {
+  const c = client();
+  await c.start();
+  c.emit('AccessChanged', 'Viewer');
+  c.text.insert(0, 'draft');
+  expect(c.state()).toMatchObject({ phase: 'error', pending: 1, canEdit: false });
+  expect(c.sent()).toHaveLength(0);
+});
+
+it('keeps a live upgrade when an older snapshot refresh returns Viewer', async () => {
+  const c = client();
+  const updates = edits(100);
+  c.hub.invoke.mockResolvedValueOnce({ ...initial, updates: updates.slice(0, 99), latestSeq: 99 });
+  await c.start();
+  c.hub.invoke.mockImplementationOnce(async () => {
+    c.emit('AccessChanged', 'Viewer');
+    c.emit('AccessChanged', 'Editor');
+    return { ...initial, effectiveRole: 'Viewer', updates, latestSeq: 100 };
+  });
+  c.emit('ReceiveUpdate', updates[99], 100);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(c.state()).toMatchObject({ role: 'Editor', canEdit: true });
+  expect(c.hub.invoke.mock.calls.some(([method]) => method === 'SaveSnapshot')).toBe(false);
 });

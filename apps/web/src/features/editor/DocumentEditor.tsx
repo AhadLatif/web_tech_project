@@ -240,7 +240,7 @@ export function DocumentEditor({ live }: { live?: LiveDocument }) {
           {awareness && <Collaborators awareness={awareness} />}
         </div>
         {!!pending && live?.state.phase === 'error' && (
-          <div className="flex justify-center bg-amber-50 pb-2">
+          <div className="flex justify-center bg-amber-50 py-2">
             <Button size="sm" variant="outline" onClick={downloadDraft}>
               Download draft (.txt)
             </Button>
