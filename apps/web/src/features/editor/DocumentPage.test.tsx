@@ -1,3 +1,4 @@
+import { toast } from 'sonner';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -144,6 +145,7 @@ it('keeps the unsaved copy readable after a failed write', () => {
   expect(screen.getByRole('alert')).toHaveTextContent('Copy your text');
   expect(body()).toHaveAttribute('contenteditable', 'false');
   expect(screen.queryByText('Saved')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Download draft (.txt)' })).toBeInTheDocument();
 });
 
 it('renames a document with the metadata API only for signed-in editors', async () => {
@@ -192,5 +194,61 @@ it('shows a remote collaborator joining and leaving while the viewer stays read-
     expect(body()).toHaveAttribute('contenteditable', 'false');
   } finally {
     remote.doc.destroy();
+  }
+});
+
+it('blocks a paste above 240 KiB and warns before changing the shared document', () => {
+  open();
+  update(editor);
+  const warning = vi.spyOn(toast, 'warning').mockReturnValue('warning');
+  try {
+    const clipboardData = { getData: (type: string) => type === 'text/plain' ? 'a'.repeat(240 * 1024 + 1) : '' };
+    expect(fireEvent.paste(body(), { clipboardData })).toBe(false);
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('too large to sync'));
+    expect(body().textContent).toBe('');
+  } finally {
+    warning.mockRestore();
+  }
+});
+
+it('downloads a failed draft as text and releases the object URL', async () => {
+  open();
+  update(editor);
+  const title = await screen.findByDisplayValue('Week one');
+  await waitFor(() => expect(title).not.toHaveAttribute('readonly'));
+  const paragraph = new Y.XmlElement('paragraph');
+  act(() => {
+    doc.getXmlFragment('default').insert(0, [paragraph]);
+    paragraph.insert(0, [new Y.XmlText('Keep this draft')]);
+  });
+  update({ ...viewer, phase: 'error', pending: 1 });
+  const create = vi.fn<(file: Blob) => string>().mockReturnValue('blob:local-draft');
+  const revoke = vi.fn();
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = create;
+    static revokeObjectURL = revoke;
+  });
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'Download draft (.txt)' }));
+    const file = create.mock.calls[0][0];
+    expect(file).toBeInstanceOf(Blob);
+    expect(file.type).toBe('text/plain;charset=utf-8');
+    expect(click.mock.contexts[0]).toMatchObject({ href: 'blob:local-draft', download: 'unsaved-draft.txt' });
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(revoke).toHaveBeenCalledWith('blob:local-draft');
+    vi.useRealTimers();
+    const reader = new FileReader();
+    const contents = new Promise((resolve, reject) => {
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error);
+    });
+    reader.readAsText(file);
+    expect(await contents).toContain('Keep this draft');
+  } finally {
+    vi.useRealTimers();
+    click.mockRestore();
+    vi.unstubAllGlobals();
   }
 });

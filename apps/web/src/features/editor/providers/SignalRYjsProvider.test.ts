@@ -9,6 +9,11 @@ const initial = {
   effectiveRole: 'Editor',
   displayName: 'Ahmed',
 };
+// Pin the refresh threshold for exact sequence assertions.
+vi.mock(import('./snapshots'), async (original) => {
+  const { createSnapshots } = await original();
+  return { createSnapshots: (writable, load, save) => createSnapshots(writable, load, save, 100) };
+});
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const close of cleanups.splice(0)) await close();
@@ -19,7 +24,9 @@ function client() {
   const hub = {
     start: vi.fn(async () => {}),
     stop: vi.fn(async () => {}),
-    invoke: vi.fn<(method: string, ...args: string[]) => Promise<unknown>>().mockResolvedValue(initial),
+    invoke: vi
+      .fn<(method: string, id: string, data?: string, seq?: number) => Promise<unknown>>()
+      .mockResolvedValue(initial),
     on: vi.fn(),
     off: vi.fn(),
     onclose: vi.fn(),
@@ -29,10 +36,10 @@ function client() {
   const states: SyncState[] = [];
   const provider = createSignalRYjsProvider('doc1', (state) => states.push(state), hub);
   cleanups.push(provider.destroy);
-  const emit = (event: string, value: string) => {
+  const emit = (event: string, value: string, seq?: number) => {
     const handler = hub.on.mock.calls.find(([name]) => name === event)?.[1];
     if (!handler) throw new Error('Missing handler');
-    handler(value);
+    handler(value, seq);
   };
   const sent = () => hub.invoke.mock.calls.filter(([name]) => name === 'SendUpdate');
   return {
@@ -41,7 +48,7 @@ function client() {
     emit,
     sent,
     presence: () =>
-      hub.invoke.mock.calls.filter(([method]) => method === 'SendAwareness').map((call) => call[2]),
+      hub.invoke.mock.calls.filter(([method]) => method === 'SendAwareness').map((call) => call[2]!),
     text: provider.doc.getText('body'),
     state: () => states.at(-1)!,
   };
@@ -53,10 +60,10 @@ it('merges concurrent edits, including duplicate delivery, without echoing', asy
   await Promise.all([a.start(), b.start()]);
   a.text.insert(0, 'A');
   b.text.insert(0, 'B');
-  const edit = a.sent()[0][2];
+  const edit = a.sent()[0][2]!;
   b.emit('ReceiveUpdate', edit);
   b.emit('ReceiveUpdate', edit);
-  a.emit('ReceiveUpdate', b.sent()[0][2]);
+  a.emit('ReceiveUpdate', b.sent()[0][2]!);
   expect(a.text.toString()).toEqual(b.text.toString());
   expect([...a.text.toString()].sort()).toEqual(['A', 'B']);
   expect(a.sent()).toHaveLength(1);
@@ -73,9 +80,9 @@ it('buffers edits during join and preserves a newer viewer downgrade', async () 
   source.text.insert(1, 'b');
   source.text.insert(2, 'c');
   target.hub.invoke.mockImplementationOnce(async () => {
-    target.emit('ReceiveUpdate', source.sent()[2][2]);
+    target.emit('ReceiveUpdate', source.sent()[2][2]!);
     target.emit('AccessChanged', 'Viewer');
-    return { ...initial, snapshot, updates: [source.sent()[1][2]] };
+    return { ...initial, snapshot, updates: [source.sent()[1][2]!] };
   });
   await target.start();
   expect(target.text.toString()).toBe('abc');
@@ -92,7 +99,7 @@ it('joins again after reconnect and receives missed changes', async () => {
   b.hub.onreconnecting.mock.calls[0][0]();
   expect(b.state()).toMatchObject({ phase: 'reconnecting', canEdit: false });
   a.text.insert(0, 'restored');
-  b.hub.invoke.mockResolvedValueOnce({ ...initial, updates: [a.sent()[0][2]] });
+  b.hub.invoke.mockResolvedValueOnce({ ...initial, updates: [a.sent()[0][2]!] });
   await b.hub.onreconnected.mock.calls[0][0]();
   expect(b.text.toString()).toBe('restored');
   expect(b.state().canEdit).toBe(true);
@@ -299,4 +306,185 @@ it('keeps saving edits when the server cannot deliver presence', async () => {
   a.text.insert(0, 'Still editable');
   await vi.waitFor(() => expect(a.state()).toMatchObject({ phase: 'ready', pending: 0 }));
   expect(a.sent()).toHaveLength(1);
+});
+
+function edits(count: number) {
+  const source = new Y.Doc();
+  const updates: string[] = [];
+  source.on('update', (bytes: Uint8Array) => updates.push(btoa(String.fromCharCode(...bytes))));
+  for (let i = 0; i < count; i++) source.getText('body').insert(i, 'x');
+  source.destroy();
+  return updates;
+}
+
+it('compacts a complete join and leaves edits received during hydration outside the snapshot', async () => {
+  const c = client();
+  const updates = edits(101);
+  c.hub.invoke.mockImplementationOnce(async () => {
+    c.emit('ReceiveUpdate', updates[100], 501);
+    return { ...initial, latestSeq: 490, updates: updates.slice(0, 100) };
+  });
+  await c.start();
+  expect(c.text.length).toBe(101);
+  const call = c.hub.invoke.mock.calls.find(([name]) => name === 'SaveSnapshot')!;
+  expect(call[3]).toBe(490);
+  const restored = new Y.Doc();
+  Y.applyUpdate(
+    restored,
+    Uint8Array.from(atob(call[2]!), (ch) => ch.charCodeAt(0)),
+  );
+  expect(restored.getText('body').length).toBe(100);
+  Y.applyUpdate(
+    restored,
+    Uint8Array.from(atob(updates[100]), (ch) => ch.charCodeAt(0)),
+  );
+  expect(restored.getText('body').toString()).toBe(c.text.toString());
+  restored.destroy();
+});
+
+it('deduplicates out-of-order broadcasts and uses the complete load instead of the largest ID', async () => {
+  const c = client();
+  const updates = edits(101);
+  c.hub.invoke.mockResolvedValueOnce({ ...initial, updates: updates.slice(0, 98), latestSeq: 301 });
+  await c.start();
+  c.emit('ReceiveUpdate', updates[100], 310);
+  c.emit('ReceiveUpdate', updates[100], 310);
+  expect(c.hub.invoke.mock.calls.filter(([name]) => name === 'JoinDocument')).toHaveLength(1);
+  c.hub.invoke.mockResolvedValueOnce({ ...initial, updates, latestSeq: 310 });
+  c.emit('ReceiveUpdate', updates[98], 303);
+  // Sequence 307 was never broadcast to this tab, but is in the consistent read.
+  await vi.waitFor(() =>
+    expect(c.hub.invoke).toHaveBeenCalledWith('SaveSnapshot', 'doc1', expect.any(String), 310),
+  );
+  expect(c.text.length).toBe(101);
+});
+
+it('does not compact for a viewer or after a downgrade during refresh', async () => {
+  const c = client();
+  const updates = edits(100);
+  c.hub.invoke.mockResolvedValueOnce({ ...initial, effectiveRole: 'Viewer', updates, latestSeq: 100 });
+  await c.start();
+  expect(c.hub.invoke.mock.calls.some(([name]) => name === 'SaveSnapshot')).toBe(false);
+  c.hub.invoke.mockImplementationOnce(async () => {
+    c.emit('AccessChanged', 'Viewer');
+    return { ...initial, updates, latestSeq: 100 };
+  });
+  c.emit('AccessChanged', 'Editor');
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(c.state().canEdit).toBe(false);
+  expect(c.hub.invoke.mock.calls.some(([name]) => name === 'SaveSnapshot')).toBe(false);
+});
+
+it('replays a lost acknowledgement on reconnect and ignores the old connection failure', async () => {
+  const c = client();
+  await c.start();
+  let rejectOld!: (reason: Error) => void;
+  c.hub.invoke.mockReturnValueOnce(
+    new Promise((_, reject) => {
+      rejectOld = reject;
+    }),
+  );
+  c.text.insert(0, 'recover me');
+  const edit = c.sent()[0][2]!;
+  c.hub.onreconnecting.mock.calls[0][0]();
+  c.hub.invoke.mockResolvedValueOnce({ ...initial, latestSeq: 12, updates: [edit] });
+  await c.hub.onreconnected.mock.calls[0][0]();
+  rejectOld(new Error('Old connection lost'));
+  await vi.waitFor(() => expect(c.state()).toMatchObject({ phase: 'ready', pending: 0 }));
+  expect(c.sent()[1][2]).toBe(edit);
+  expect(c.text.toString()).toBe('recover me');
+});
+
+it('retains the draft without replaying to a viewer after reconnect', async () => {
+  const c = client();
+  await c.start();
+  c.hub.invoke.mockReturnValueOnce(new Promise(() => {}));
+  c.text.insert(0, 'unsaved');
+  c.hub.onreconnecting.mock.calls[0][0]();
+  c.hub.invoke.mockResolvedValueOnce({ ...initial, effectiveRole: 'Viewer' });
+  await c.hub.onreconnected.mock.calls[0][0]();
+  expect(c.sent()).toHaveLength(1);
+  expect(c.text.toString()).toBe('unsaved');
+  expect(c.state()).toMatchObject({ phase: 'error', pending: 1, canEdit: false });
+});
+
+it('counts buffered updates beyond the initial read towards compaction', async () => {
+  const c = client();
+  const updates = edits(100);
+  c.hub.invoke
+    .mockImplementationOnce(async () => {
+      c.emit('ReceiveUpdate', updates[99], 102);
+      return { ...initial, latestSeq: 99, updates: updates.slice(0, 99) };
+    })
+    .mockResolvedValueOnce({ ...initial, latestSeq: 102, updates });
+  await c.start();
+  await vi.waitFor(() =>
+    expect(c.hub.invoke).toHaveBeenCalledWith('SaveSnapshot', 'doc1', expect.any(String), 102),
+  );
+  expect(c.text.length).toBe(100);
+});
+
+it('skips snapshots with unresolved Yjs dependencies', async () => {
+  const c = client();
+  c.hub.invoke.mockResolvedValueOnce({ ...initial, latestSeq: 101, updates: edits(101).slice(1) });
+  await c.start();
+  expect(c.hub.invoke.mock.calls.some(([method]) => method === 'SaveSnapshot')).toBe(false);
+});
+
+it('keeps the editor usable if snapshot persistence fails', async () => {
+  const c = client();
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    c.hub.invoke
+      .mockResolvedValueOnce({ ...initial, latestSeq: 100, updates: edits(100) })
+      .mockRejectedValueOnce(new Error('Snapshot unavailable'));
+    await c.start();
+    expect(warn).toHaveBeenCalled();
+    expect(c.state()).toMatchObject({ phase: 'ready', pending: 0, canEdit: true });
+    c.text.insert(0, 'ok');
+    expect(c.sent()).toHaveLength(1);
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+it('queues a last keystroke during reconnect and replays it once after joining', async () => {
+  const c = client();
+  await c.start();
+  c.hub.onreconnecting.mock.calls[0][0]();
+  c.text.insert(0, 'draft');
+  expect(c.state()).toMatchObject({ phase: 'reconnecting', pending: 1, canEdit: false });
+  expect(c.sent()).toHaveLength(0);
+  expect(c.hub.stop).not.toHaveBeenCalled();
+  await c.hub.onreconnected.mock.calls[0][0]();
+  await vi.waitFor(() => expect(c.state()).toMatchObject({ phase: 'ready', pending: 0 }));
+  expect(c.sent()).toHaveLength(1);
+  expect(c.text.toString()).toBe('draft');
+});
+
+it('retains a late edit after a live downgrade without transmitting it', async () => {
+  const c = client();
+  await c.start();
+  c.emit('AccessChanged', 'Viewer');
+  c.text.insert(0, 'draft');
+  expect(c.state()).toMatchObject({ phase: 'error', pending: 1, canEdit: false });
+  expect(c.sent()).toHaveLength(0);
+});
+
+it('keeps a live upgrade when an older snapshot refresh returns Viewer', async () => {
+  const c = client();
+  const updates = edits(100);
+  c.hub.invoke.mockResolvedValueOnce({ ...initial, updates: updates.slice(0, 99), latestSeq: 99 });
+  await c.start();
+  c.hub.invoke.mockImplementationOnce(async () => {
+    c.emit('AccessChanged', 'Viewer');
+    c.emit('AccessChanged', 'Editor');
+    return { ...initial, effectiveRole: 'Viewer', updates, latestSeq: 100 };
+  });
+  c.emit('ReceiveUpdate', updates[99], 100);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(c.state()).toMatchObject({ role: 'Editor', canEdit: true });
+  expect(c.hub.invoke.mock.calls.some(([method]) => method === 'SaveSnapshot')).toBe(false);
 });

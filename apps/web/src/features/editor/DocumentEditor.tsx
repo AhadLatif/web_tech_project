@@ -1,4 +1,6 @@
 import { useLayoutEffect, useState } from 'react';
+import { toast } from 'sonner';
+import type { Node as ProseNode } from '@tiptap/pm/model';
 import { Link } from 'react-router-dom';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import { type Editor, EditorContent, useEditor, useEditorState } from '@tiptap/react';
@@ -49,22 +51,33 @@ const example = import.meta.env.DEV
 `
   : '';
 
+// Cursor movements and remote presence events retain the immutable ProseMirror document.
+function measure(doc: ProseNode) {
+  const headings: { text: string; position: number; level: number }[] = [];
+  doc.descendants((node, position) => {
+    if (node.type.name === 'heading' && node.textContent.trim()) {
+      headings.push({ text: node.textContent, position, level: node.attrs.level });
+    }
+  });
+  const count =
+    doc.textBetween(0, doc.content.size, ' ').match(/[\p{L}\p{N}]+(?:[’'-][\p{L}\p{N}]+)*/gu)?.length ?? 0;
+  return { headings, count };
+}
+const metrics = new WeakMap<ProseNode, ReturnType<typeof measure>>();
+
 function Outline({ editor }: { editor: Editor }) {
   const { headings, current, count } = useEditorState({
     editor,
     selector: ({ editor: e }) => {
-      const headings: { text: string; position: number; level: number }[] = [];
+      const { doc, selection } = e.state;
+      const stats = metrics.get(doc) ?? measure(doc);
+      metrics.set(doc, stats);
       let current = -1;
-      e.state.doc.descendants((node, position) => {
-        if (node.type.name !== 'heading' || !node.textContent.trim()) return;
-        if (position <= e.state.selection.from) current = headings.length;
-        headings.push({ position, text: node.textContent, level: node.attrs.level });
-      });
-      return {
-        headings,
-        current,
-        count: e.getText().match(/[\p{L}\p{N}]+(?:[’'-][\p{L}\p{N}]+)*/gu)?.length ?? 0,
-      };
+      for (const heading of stats.headings) {
+        if (heading.position > selection.from) break;
+        current++;
+      }
+      return { ...stats, current };
     },
   });
   return (
@@ -126,6 +139,13 @@ export function DocumentEditor({ live }: { live?: LiveDocument }) {
       immediatelyRender: false,
       editable,
       editorProps: {
+        handlePaste: (_view, _event, slice) => {
+          // Reserve room for Yjs metadata. The provider checks the actual encoded size too.
+          if (!doc || new TextEncoder().encode(JSON.stringify(slice.toJSON())).length <= 240 * 1024)
+            return false;
+          toast.warning('Paste a smaller section at a time. This selection is too large to sync.');
+          return true;
+        },
         attributes: { role: 'textbox', 'aria-label': 'Document body', 'aria-multiline': 'true' },
       },
       extensions: [
@@ -166,6 +186,15 @@ export function DocumentEditor({ live }: { live?: LiveDocument }) {
       </p>
     );
   const pending = live?.state.pending;
+
+  function downloadDraft() {
+    const file = new Blob([editor?.getText() ?? ''], { type: 'text/plain;charset=utf-8' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(file);
+    link.download = 'unsaved-draft.txt';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
   return (
     <Tooltip.Provider delayDuration={350}>
       <header className="sticky top-0 z-10 border-b border-border bg-surface print:hidden">
@@ -210,6 +239,13 @@ export function DocumentEditor({ live }: { live?: LiveDocument }) {
           )}
           {awareness && <Collaborators awareness={awareness} />}
         </div>
+        {!!pending && live?.state.phase === 'error' && (
+          <div className="flex justify-center bg-amber-50 py-2">
+            <Button size="sm" variant="outline" onClick={downloadDraft}>
+              Download draft (.txt)
+            </Button>
+          </div>
+        )}
         {editable && <EditorToolbar editor={editor} />}
         {live?.state.phase === 'ready' && !writable && (
           <p className="bg-amber-50 py-2 text-center text-sm text-amber-900">
