@@ -13,3 +13,15 @@ Use the template in [TEMPLATE.md](TEMPLATE.md). Record meaningful engineering de
 - **Human Decision & Reasoning:** I followed the project's layered architecture to keep HTTP handling, business rules and database queries separate.
 - **Implementation Outcome:** Created the document DTOs, repository, service and controller. The backend build succeeded.
 - **Verification Performed:** After rebasing onto main, all 100 backend tests and 36 frontend tests passed. Frontend typecheck, lint and build passed. Documents formatting checks passed. Full backend formatting reported Windows line-ending errors. The browser displayed the sign-in prompt. Authenticated browser testing remains pending.
+
+## 2027-01-01 — Address PR #12 review
+
+- **Member:** Ehtisham Adeel (Member 2)
+- **Issue / PR:** #5 / PR #12
+- **AI Tool / Model:** ChatGPT (Codex)
+- **Problem Asked:** How can document deletion revoke live access and dashboard queries avoid unnecessary database work?
+- **AI Recommendation:** Use the existing access notifier after deletion and project only required metadata with EF Core.
+- **Alternatives Considered:** Loading full document entities and checking each shared document's permissions separately.
+- **Human Decision & Reasoning:** I followed the review feedback to keep live access synchronized and reduce database queries.
+- **Implementation Outcome:** Added deletion notifications, metadata projections, HTTP tests, shared database fixtures, and dashboard improvements.
+- **Verification Performed:** All 113 backend tests and 43 frontend tests passed. Backend build, frontend typecheck, lint, Prettier and production build passed.

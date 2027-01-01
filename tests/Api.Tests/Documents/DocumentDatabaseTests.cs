@@ -2,18 +2,19 @@ using Api.Common;
 using Api.Data;
 using Api.Data.Entities;
 using Api.Features.Documents;
+using Api.Tests.Collaboration;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace Api.Tests.Documents;
 
-public sealed class DocumentDatabaseTests : IAsyncLifetime
+[Collection(nameof(CollaborationDatabaseFixture))]
+public sealed class DocumentDatabaseTests(
+    CollaborationDatabaseFixture fixture) : IAsyncLifetime
 {
-    private readonly HealthEndpointTests.ApiFactory _factory = new();
-    private readonly Guid _ownerId = Guid.NewGuid();
-    private readonly Guid _editorId = Guid.NewGuid();
-
+    private readonly Guid _ownerId = Guid.CreateVersion7();
+    private readonly Guid _editorId = Guid.CreateVersion7();
     private AsyncServiceScope _scope;
 
     private AppDbContext Db =>
@@ -24,9 +25,7 @@ public sealed class DocumentDatabaseTests : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        _scope = _factory.Services.CreateAsyncScope();
-
-        await Db.Database.MigrateAsync();
+        _scope = fixture.Factory.Services.CreateAsyncScope();
 
         Db.Users.AddRange(
             new ApplicationUser
@@ -47,7 +46,6 @@ public sealed class DocumentDatabaseTests : IAsyncLifetime
     public async Task Documents_CanBeCreatedListedAndRenamed()
     {
         var document = await Service.CreateAsync(_ownerId, "Project Notes");
-
         Assert.Equal("Owner", document.EffectiveRole);
 
         Db.DocumentPermissions.Add(new DocumentPermission
@@ -65,7 +63,8 @@ public sealed class DocumentDatabaseTests : IAsyncLifetime
         Assert.Contains(owned, d => d.Id == document.Id);
 
         var shared = await Service.GetSharedAsync(_editorId);
-        Assert.Contains(shared, d => d.Id == document.Id);
+        Assert.Contains(shared, d =>
+            d.Id == document.Id && d.EffectiveRole == "Editor");
 
         var renamed = await Service.RenameAsync(
             _editorId, document.Id, "Updated Notes");
@@ -111,7 +110,6 @@ public sealed class DocumentDatabaseTests : IAsyncLifetime
     {
         try
         {
-            // Remove only the accounts created by these tests.
             await Db.Users
                 .Where(u => u.Id == _ownerId || u.Id == _editorId)
                 .ExecuteDeleteAsync();
@@ -119,7 +117,6 @@ public sealed class DocumentDatabaseTests : IAsyncLifetime
         finally
         {
             await _scope.DisposeAsync();
-            await _factory.DisposeAsync();
         }
     }
 }

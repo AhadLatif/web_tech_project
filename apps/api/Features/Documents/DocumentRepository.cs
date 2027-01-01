@@ -11,29 +11,57 @@ public sealed class DocumentRepository(AppDbContext dbContext)
         Guid id, CancellationToken ct = default)
     {
         return await dbContext.Documents
-            .Include(d => d.Owner)
             .FirstOrDefaultAsync(d => d.Id == id, ct);
     }
 
-    public async Task<IReadOnlyList<Document>> GetOwnedAsync(
+    public async Task<DocumentMetadata?> GetMetadataAsync(
+        Guid id, CancellationToken ct = default)
+    {
+        return await dbContext.Documents
+            .AsNoTracking()
+            .Where(d => d.Id == id)
+            .Select(d => new DocumentMetadata(
+                d.Id,
+                d.Title,
+                d.OwnerId,
+                d.Owner.DisplayName,
+                d.Visibility,
+                d.PublicRole,
+                d.CreatedAt,
+                d.UpdatedAt))
+            .FirstOrDefaultAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<DocumentSummaryDto>> GetOwnedAsync(
         Guid userId, CancellationToken ct = default)
     {
         return await dbContext.Documents
             .AsNoTracking()
             .Where(d => d.OwnerId == userId)
             .OrderByDescending(d => d.UpdatedAt)
+            .Select(d => new DocumentSummaryDto(
+                d.Id,
+                d.Title,
+                d.UpdatedAt))
             .ToListAsync(ct);
     }
 
-    public async Task<IReadOnlyList<Document>> GetSharedAsync(
+    public async Task<IReadOnlyList<SharedDocumentMetadata>> GetSharedAsync(
         Guid userId, CancellationToken ct = default)
     {
-        return await dbContext.Documents
+        return await dbContext.DocumentPermissions
             .AsNoTracking()
-            .Include(d => d.Owner)
-            .Where(d => d.OwnerId != userId &&
-                d.Permissions.Any(p => p.UserId == userId))
-            .OrderByDescending(d => d.UpdatedAt)
+            .Where(p => p.UserId == userId &&
+                p.Document.OwnerId != userId)
+            .OrderByDescending(p => p.Document.UpdatedAt)
+            .Select(p => new SharedDocumentMetadata(
+                p.DocumentId,
+                p.Document.Title,
+                p.Document.Owner.DisplayName,
+                p.Role,
+                p.Document.Visibility,
+                p.Document.PublicRole,
+                p.Document.UpdatedAt))
             .ToListAsync(ct);
     }
 

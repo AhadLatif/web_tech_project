@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Api.Common;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 
 namespace Api.Features.Documents;
 
@@ -11,6 +12,8 @@ public sealed class DocumentsController(IDocumentService service) : ControllerBa
 {
     [Authorize]
     [HttpGet("owned")]
+    [ProducesResponseType<IReadOnlyList<DocumentSummaryDto>>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<ActionResult<IReadOnlyList<DocumentSummaryDto>>> GetOwned(
         CancellationToken ct)
     {
@@ -24,6 +27,8 @@ public sealed class DocumentsController(IDocumentService service) : ControllerBa
 
     [Authorize]
     [HttpGet("shared")]
+    [ProducesResponseType<IReadOnlyList<SharedDocumentSummaryDto>>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<ActionResult<IReadOnlyList<SharedDocumentSummaryDto>>> GetShared(
         CancellationToken ct)
     {
@@ -37,8 +42,11 @@ public sealed class DocumentsController(IDocumentService service) : ControllerBa
 
     [Authorize]
     [HttpPost]
+    [ProducesResponseType<DocumentDetailDto>(StatusCodes.Status201Created)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<ActionResult<DocumentDetailDto>> Create(
-        [FromBody] CreateDocumentRequest request,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] CreateDocumentRequest? request,
         CancellationToken ct)
     {
         if (!TryGetUserId(out var userId))
@@ -46,16 +54,17 @@ public sealed class DocumentsController(IDocumentService service) : ControllerBa
             return Unauthorized();
         }
 
-        var document = await service.CreateAsync(userId, request.Title, ct);
+        var document = await service.CreateAsync(userId, request?.Title, ct);
 
-        return CreatedAtAction(
-            nameof(GetById),
-            new { id = document.Id },
-            document);
+        return CreatedAtAction(nameof(GetById), new { id = document.Id }, document);
     }
 
     [AllowAnonymous]
     [HttpGet("{id:guid}")]
+    [ProducesResponseType<DocumentDetailDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<DocumentDetailDto>> GetById(
         Guid id, CancellationToken ct)
     {
@@ -83,6 +92,11 @@ public sealed class DocumentsController(IDocumentService service) : ControllerBa
 
     [Authorize]
     [HttpPatch("{id:guid}")]
+    [ProducesResponseType<DocumentDetailDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<DocumentDetailDto>> Rename(
         Guid id,
         [FromBody] RenameDocumentRequest request,
@@ -93,11 +107,15 @@ public sealed class DocumentsController(IDocumentService service) : ControllerBa
             return Unauthorized();
         }
 
-        return Ok(await service.RenameAsync(userId, id, request.Title, ct));
+        return Ok(await service.RenameAsync(userId, id, request.Title ?? string.Empty, ct));
     }
 
     [Authorize]
     [HttpDelete("{id:guid}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
     {
         if (!TryGetUserId(out var userId))

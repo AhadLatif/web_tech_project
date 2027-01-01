@@ -1,10 +1,11 @@
-import { Link } from 'react-router-dom';
-import { Button } from '@/components/ui/button';
-import type { DocumentSummary } from './documentsApi';
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { Link } from "react-router-dom";
+import { Button } from "@/components/ui/button";
+import type { DocumentSummary } from "./documentsApi";
 
 interface DocumentCardProps {
   document: DocumentSummary;
-  role: 'Owner' | 'Editor' | 'Viewer';
+  role: "Owner" | "Editor" | "Viewer";
   ownerName?: string;
   onRename: (document: DocumentSummary) => void;
   onDelete: (document: DocumentSummary) => void;
@@ -21,7 +22,7 @@ export function DocumentCard({
     <article className="rounded-lg border border-border bg-surface p-5 shadow-sm">
       <div className="mb-4 flex items-start justify-between gap-3">
         <Link
-          to={`/docs/${document.id}`}
+          to={`/docs/${encodeURIComponent(document.id)}`}
           className="break-words text-lg font-semibold text-ink hover:underline"
         >
           {document.title}
@@ -33,38 +34,51 @@ export function DocumentCard({
       </div>
 
       {ownerName && (
-        <p className="mb-2 text-sm text-muted">
-          Owner: {ownerName}
-        </p>
+        <p className="mb-2 text-sm text-muted">Owner: {ownerName}</p>
       )}
 
       <p className="text-sm text-muted">
-        Updated {new Date(document.updatedAt).toLocaleDateString()}
+        Updated{" "}
+        <time dateTime={document.updatedAt}>
+          {new Date(document.updatedAt).toLocaleDateString()}
+        </time>
       </p>
 
-      <div className="mt-4 flex gap-2">
-        {role !== 'Viewer' && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => onRename(document)}
-          >
-            Rename
-          </Button>
-        )}
+      {role !== "Viewer" && (
+        <div className="mt-4">
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger asChild>
+              <Button type="button" variant="outline" size="sm">
+                Actions
+              </Button>
+            </DropdownMenu.Trigger>
 
-        {role === 'Owner' && (
-          <Button
-            type="button"
-            variant="destructive"
-            size="sm"
-            onClick={() => onDelete(document)}
-          >
-            Delete
-          </Button>
-        )}
-      </div>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                align="end"
+                sideOffset={4}
+                className="z-50 min-w-32 rounded-md border border-border bg-surface p-1 shadow-md"
+              >
+                <DropdownMenu.Item
+                  className="cursor-pointer rounded px-3 py-2 text-sm text-ink outline-none data-[highlighted]:bg-canvas"
+                  onSelect={() => onRename(document)}
+                >
+                  Rename
+                </DropdownMenu.Item>
+
+                {role === "Owner" && (
+                  <DropdownMenu.Item
+                    className="cursor-pointer rounded px-3 py-2 text-sm text-danger outline-none data-[highlighted]:bg-canvas"
+                    onSelect={() => onDelete(document)}
+                  >
+                    Delete
+                  </DropdownMenu.Item>
+                )}
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+        </div>
+      )}
     </article>
   );
 }

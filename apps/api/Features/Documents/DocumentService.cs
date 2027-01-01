@@ -1,5 +1,7 @@
 using Api.Common;
 using Api.Data.Entities;
+using Api.Features.Collaboration;
+using Microsoft.Extensions.Logging;
 
 namespace Api.Features.Documents;
 
@@ -15,7 +17,9 @@ public interface IDocumentService
 
 public sealed class DocumentService(
     IDocumentRepository repository,
-    IDocumentAccessService accessService) : IDocumentService
+    IDocumentAccessService accessService,
+    IDocumentAccessNotifier accessNotifier,
+    ILogger<DocumentService> logger) : IDocumentService
 {
     public async Task<DocumentDetailDto> CreateAsync(
         Guid userId, string? title, CancellationToken ct = default)
@@ -29,43 +33,46 @@ public sealed class DocumentService(
         await repository.AddAsync(document, ct);
         await repository.SaveAsync(ct);
 
+        logger.LogInformation(
+            "Document created. DocumentId={DocumentId} UserId={UserId}",
+            document.Id,
+            userId);
+
         return await GetAsync(userId, document.Id, ct);
     }
 
-    public async Task<IReadOnlyList<DocumentSummaryDto>> GetOwnedAsync(
+    public Task<IReadOnlyList<DocumentSummaryDto>> GetOwnedAsync(
         Guid userId, CancellationToken ct = default)
     {
-        var documents = await repository.GetOwnedAsync(userId, ct);
-
-        return documents.Select(d =>
-            new DocumentSummaryDto(d.Id, d.Title, d.UpdatedAt)).ToList();
+        return repository.GetOwnedAsync(userId, ct);
     }
 
     public async Task<IReadOnlyList<SharedDocumentSummaryDto>> GetSharedAsync(
         Guid userId, CancellationToken ct = default)
     {
         var documents = await repository.GetSharedAsync(userId, ct);
-        var result = new List<SharedDocumentSummaryDto>();
 
-        foreach (var document in documents)
+        return documents.Select(d =>
         {
-            var role = await accessService.GetEffectiveRoleAsync(userId, document.Id, ct);
+            var canEdit = d.Role == DocumentRole.Editor ||
+                (d.Visibility == DocumentVisibility.Public &&
+                 d.PublicRole == DocumentRole.Editor);
 
-            if (role != EffectiveRole.None)
-            {
-                result.Add(new SharedDocumentSummaryDto(
-                    document.Id, document.Title, document.Owner.DisplayName,
-                    role.ToString(), document.UpdatedAt));
-            }
-        }
+            var role = canEdit ? EffectiveRole.Editor : EffectiveRole.Viewer;
 
-        return result;
+            return new SharedDocumentSummaryDto(
+                d.Id,
+                d.Title,
+                d.OwnerName,
+                role.ToString(),
+                d.UpdatedAt);
+        }).ToList();
     }
 
     public async Task<DocumentDetailDto> GetAsync(
         Guid? userId, Guid id, CancellationToken ct = default)
     {
-        var document = await repository.GetByIdAsync(id, ct)
+        var document = await repository.GetMetadataAsync(id, ct)
             ?? throw new NotFoundException("Document not found.");
 
         var role = await accessService.GetEffectiveRoleAsync(userId, id, ct);
@@ -96,7 +103,12 @@ public sealed class DocumentService(
 
         await repository.SaveAsync(ct);
 
-        return MapDetail(document, role);
+        logger.LogInformation(
+            "Document renamed. DocumentId={DocumentId} UserId={UserId}",
+            id,
+            userId);
+
+        return await GetAsync(userId, id, ct);
     }
 
     public async Task DeleteAsync(
@@ -113,6 +125,12 @@ public sealed class DocumentService(
         }
 
         await repository.DeleteAsync(document, ct);
+        await accessNotifier.SyncDocumentAccessAsync(id, ct);
+
+        logger.LogInformation(
+            "Document deleted. DocumentId={DocumentId} UserId={UserId}",
+            id,
+            userId);
     }
 
     private static string ValidateTitle(string title)
@@ -121,19 +139,26 @@ public sealed class DocumentService(
 
         if (trimmed.Length is 0 or > 200)
         {
+            const string message = "Title must contain 1 to 200 characters.";
+
             throw new DomainValidationException(
-                "Title must contain 1 to 200 characters.");
+                message,
+                new Dictionary<string, string[]>
+                {
+                    ["title"] = [message]
+                });
         }
 
         return trimmed;
     }
 
-    private static DocumentDetailDto MapDetail(Document document, EffectiveRole role) =>
+    private static DocumentDetailDto MapDetail(
+        DocumentMetadata document, EffectiveRole role) =>
         new(
             document.Id,
             document.Title,
             document.OwnerId,
-            document.Owner.DisplayName,
+            document.OwnerName,
             role.ToString(),
             document.Visibility.ToString(),
             document.PublicRole.ToString(),
