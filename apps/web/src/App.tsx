@@ -1,4 +1,5 @@
 import { lazy, Suspense } from 'react';
+import { DocumentsDashboard } from '@/features/documents/DocumentsDashboard';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
@@ -50,7 +51,7 @@ export function App() {
           />
           <Route
             path="/dashboard"
-            element={<PlaceholderPage title="WEB Tech Project — Documents" owner="Member 2 (Documents)" />}
+            element={<DocumentsDashboard />}
           />
           <Route
             path="/docs/:id"
