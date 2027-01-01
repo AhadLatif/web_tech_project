@@ -217,6 +217,104 @@ public sealed class DocumentEndpointTests : IAsyncLifetime
             key => string.Equals(key, "title", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public async Task RevokedViewer_PrivateDocument_Returns403()
+    {
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.DocumentPermissions
+                .Where(p => p.DocumentId == _privateId && p.UserId == _viewerId)
+                .ExecuteDeleteAsync();
+        }
+
+        using var client = Client(_viewerId);
+        var response = await client.GetAsync($"/api/documents/{_privateId}");
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<ProblemDetails>();
+        Assert.Equal(403, problem?.Status);
+    }
+
+    [Fact]
+    public async Task Owner_EmptyPostBody_CreatesDefaultDocument()
+    {
+        using var client = Client(_ownerId);
+        using var content = new StringContent("", System.Text.Encoding.UTF8, "application/json");
+        var response = await client.PostAsync("/api/documents", content);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.NotNull(response.Headers.Location);
+        var document = await response.Content.ReadFromJsonAsync<DocumentDetailDto>();
+        Assert.NotNull(document);
+        Assert.Equal("Untitled Document", document.Title);
+    }
+
+    [Fact]
+    public async Task Rename_TitleOver200Characters_ReturnsValidationProblem()
+    {
+        using var client = Client(_ownerId);
+        var response = await client.PatchAsJsonAsync(
+            $"/api/documents/{_privateId}", new { title = new string('x', 201) });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<ValidationProblemDetails>();
+        Assert.NotNull(problem);
+        Assert.Contains(problem.Errors.Keys,
+            key => string.Equals(key, "title", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task Rename_PreservesCollaborationSnapshot()
+    {
+        byte[] snapshot = [1, 2, 3, 4];
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Documents.Where(d => d.Id == _privateId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(d => d.YjsSnapshot, snapshot));
+        }
+
+        using var client = Client(_ownerId);
+        var response = await client.PatchAsJsonAsync(
+            $"/api/documents/{_privateId}", new { title = "Renamed" });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        await using var verifyScope = _factory.Services.CreateAsyncScope();
+        var verifyDb = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var saved = await verifyDb.Documents.AsNoTracking()
+            .Where(d => d.Id == _privateId)
+            .Select(d => d.YjsSnapshot)
+            .SingleAsync();
+        Assert.Equal(snapshot, saved);
+    }
+
+    [Fact]
+    public async Task Shared_PublicEditorWithViewerInvite_UsesEditorRole()
+    {
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.DocumentPermissions.Add(new DocumentPermission
+            {
+                DocumentId = _publicEditorId,
+                UserId = _viewerId,
+                Role = DocumentRole.Viewer
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var client = Client(_viewerId);
+        var shared = await client.GetFromJsonAsync<List<SharedDocumentSummaryDto>>(
+            "/api/documents/shared");
+        Assert.NotNull(shared);
+        var document = Assert.Single(shared, d => d.Id == _publicEditorId);
+        Assert.Equal("Editor", document.EffectiveRole);
+
+        var detail = await client.GetFromJsonAsync<DocumentDetailDto>(
+            $"/api/documents/{_publicEditorId}");
+        Assert.Equal(document.EffectiveRole, detail?.EffectiveRole);
+    }
+
     public async Task DisposeAsync()
     {
         try

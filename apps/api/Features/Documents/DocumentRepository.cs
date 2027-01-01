@@ -10,8 +10,31 @@ public sealed class DocumentRepository(AppDbContext dbContext)
     public async Task<Document?> GetByIdAsync(
         Guid id, CancellationToken ct = default)
     {
-        return await dbContext.Documents
-            .FirstOrDefaultAsync(d => d.Id == id, ct);
+        var tracked = dbContext.Documents.Local.FirstOrDefault(d => d.Id == id);
+        if (tracked is not null)
+        {
+            return tracked;
+        }
+
+        // Track only the fields needed for rename and delete. EF updates changed
+        // properties only, so the snapshot is never loaded or overwritten.
+        var document = await dbContext.Documents
+            .AsNoTracking()
+            .Where(d => d.Id == id)
+            .Select(d => new Document
+            {
+                Id = d.Id,
+                Title = d.Title,
+                UpdatedAt = d.UpdatedAt
+            })
+            .FirstOrDefaultAsync(ct);
+
+        if (document is not null)
+        {
+            dbContext.Documents.Attach(document);
+        }
+
+        return document;
     }
 
     public async Task<DocumentMetadata?> GetMetadataAsync(
