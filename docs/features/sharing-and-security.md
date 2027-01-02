@@ -16,7 +16,8 @@ This module controls who can view, edit, or share a document, and provides the s
 - **Key test files:**
   - `tests/Api.Tests/Sharing/` — Sharing service/endpoint tests and all 9 rows of the Google Docs access-control matrix against PostgreSQL.
   - `tests/Api.Tests/Collaboration/` — Snapshot compaction, connection tracking, real-time hub security, and live revocation integration tests.
-- **Key frontend files:** `apps/web/src/features/sharing/` *(planned)*
+  - `apps/web/src/features/sharing/*.test.tsx` — Share Dialog UI and owner-only editor button tests (Vitest + React Testing Library).
+- **Key frontend files:** `apps/web/src/features/sharing/` (Share Dialog, invite form, collaborator list, general access controls, query hooks, and API client) + owner-only button mount in `apps/web/src/features/editor/DocumentEditor.tsx`.
 
 ---
 
@@ -48,6 +49,18 @@ This module controls who can view, edit, or share a document, and provides the s
 - **Single-Transaction Compaction:** When an editor sends a compacted Yjs snapshot covering updates up to a sequence number, the repository updates the stored snapshot, advances the document's compacted sequence marker, and deletes older incremental rows inside one PostgreSQL transaction.
 - **Protecting Against Concurrent & Out-of-Range Snapshots:** The transaction locks the document row first (in the exact same order as incremental appends) to prevent deadlocks and sequence gaps. If two editors compact at the same time and a slower, older snapshot arrives second, it is safely skipped so the document never rolls backwards and loses edits. If a buggy or malicious client claims a sequence number higher than any persisted edit, the request is rejected so future edits can never be hidden on reload.
 - **Client Compaction Contract (Coordination Note for Editor Client):** Because concurrent edits can be broadcast slightly out of sequence order after committing, client-side compaction should only pass a sequence marker up to the highest *contiguous* sequence the client has actually applied (not merely the highest sequence seen), ensuring no in-flight edit is pruned before being merged into the snapshot.
+
+---
+
+## Share Dialog UI (Viva Guide)
+
+### How the Frontend Sharing Flow Works
+1. **Owner-Only Entry & Reconnect Stability:** Inside the editor header, the Share button appears only for the document owner on live documents (hidden for editors, viewers, and local demos). If the real-time connection briefly drops and reconnects, the editor remembers ownership so an open Share dialog never closes mid-edit unless the server confirms access actually changed.
+2. **Lazy Data Loading & Resilient States:** Sharing settings are fetched only when the dialog opens. While loading, section-shaped skeleton placeholders appear instead of a bare spinner. If the initial load fails, the dialog displays a clear error message (with friendly wording for expired sessions) and a Retry button; if a background refresh fails after data is already loaded, the existing controls remain usable instead of wiping the screen.
+3. **Inviting & Managing Collaborators:** The invite form validates email format before sending requests and surfaces server-side RFC 7807 validation errors inline (such as unknown email addresses or trying to invite the owner). Each invited collaborator row lets the owner switch between viewer and editor roles or remove access with per-row pending locks so rapid clicks cannot trigger overlapping requests.
+4. **General Access & Copy Link:** Owners can switch between private restricted access and public link access (`Viewer` by default when enabling a public link, following least privilege). Changing visibility or removing a collaborator calls the backend sharing endpoints, which immediately broadcast live role changes or evictions to open editing tabs over SignalR. The footer's Copy Link button copies the canonical `/docs/:id` URL and confirms with a toast notification.
+5. **Security & Accessibility Safeguards:** Collaborator avatar images only load strict `https://` URLs with `no-referrer` (blocking unsafe URL schemes and relative API paths) and fall back cleanly to initials if an image fails. The dialog and role menus use Radix UI primitives for keyboard navigation, focus trapping, and portaled dropdowns, focus the dialog container on open (avoiding stray close-button tooltips), and return focus cleanly after removing a row.
+6. **Reusability Across Screens:** The Share dialog works both with its built-in Share button inside the editor and in controlled mode so the Dashboard can open it directly from document card menus without duplicating code.
 
 ---
 
