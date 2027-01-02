@@ -3,6 +3,12 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
 import { Button } from '@/components/ui/button';
+import {
+  LoginPage,
+  RegisterPage,
+  ResendVerificationPage,
+  VerifyEmailPage,
+} from '@/features/auth/AuthPages';
 
 const DocumentPage = lazy(() => import('@/features/editor/DocumentPage'));
 
@@ -39,15 +45,10 @@ export function App() {
       <BrowserRouter>
         <Routes>
           <Route path="/" element={<Navigate to="/dashboard" replace />} />
-          <Route path="/login" element={<PlaceholderPage title="Sign In" owner="Member 1 (Auth)" />} />
-          <Route
-            path="/register"
-            element={<PlaceholderPage title="Create Account" owner="Member 1 (Auth)" />}
-          />
-          <Route
-            path="/verify-email"
-            element={<PlaceholderPage title="Verify Email" owner="Member 1 (Auth)" />}
-          />
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<RegisterPage />} />
+          <Route path="/verify-email" element={<VerifyEmailPage />} />
+          <Route path="/resend-verification" element={<ResendVerificationPage />} />
           <Route
             path="/dashboard"
             element={<PlaceholderPage title="WEB Tech Project — Documents" owner="Member 2 (Documents)" />}
@@ -68,4 +69,3 @@ export function App() {
 }
 
 export default App;
-
