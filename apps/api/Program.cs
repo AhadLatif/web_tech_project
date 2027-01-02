@@ -1,11 +1,18 @@
+using System.Security.Claims;
+using System.Threading.RateLimiting;
 using Api.Common;
 using Api.Data;
 using Api.Data.Entities;
+using Api.Features.Auth;
 using Api.Features.Collaboration;
 using Api.Features.Sharing;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -21,6 +28,9 @@ builder.Services
     .AddOptions<EmailOptions>()
     .BindConfiguration(EmailOptions.SectionName)
     .ValidateDataAnnotations()
+    .Validate(
+        options => builder.Environment.IsDevelopment() || options.UseSsl,
+        "SMTP TLS (Email:UseSsl=true) is required outside Development.")
     .ValidateOnStart();
 
 builder.Services
@@ -28,6 +38,62 @@ builder.Services
     .BindConfiguration(GoogleAuthOptions.SectionName)
     .ValidateDataAnnotations()
     .ValidateOnStart();
+
+builder.Services
+    .AddScoped<IAuthService, AuthService>()
+    .AddScoped<IEmailSender, SmtpEmailSender>()
+    .AddHttpContextAccessor();
+
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, cancellationToken) =>
+    {
+        await context.HttpContext.Response.WriteAsJsonAsync(
+            new ProblemDetails
+            {
+                Status = StatusCodes.Status429TooManyRequests,
+                Title = "Too Many Requests",
+                Detail = "Too many attempts. Please wait a few minutes and try again."
+            },
+            options: null,
+            contentType: "application/problem+json",
+            cancellationToken);
+    };
+
+    options.AddPolicy("register", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 5,
+                Window = TimeSpan.FromMinutes(10),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+
+    options.AddPolicy("login", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+
+    options.AddPolicy("resend-verification", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 3,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+});
 
 // Reject both missing and blank connection strings (appsettings.json intentionally ships empty).
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
@@ -49,6 +115,9 @@ builder.Services
         options.Password.RequireUppercase = true;
         options.Password.RequireLowercase = true;
         options.Password.RequireNonAlphanumeric = false;
+        options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(5);
+        options.Lockout.MaxFailedAccessAttempts = 5;
+        options.Lockout.AllowedForNewUsers = true;
     })
     .AddEntityFrameworkStores<AppDbContext>()
     .AddDefaultTokenProviders();
@@ -98,6 +167,33 @@ if (!string.IsNullOrWhiteSpace(googleOptions?.ClientId) &&
     {
         options.ClientId = googleOptions.ClientId;
         options.ClientSecret = googleOptions.ClientSecret;
+
+        options.UserInformationEndpoint =
+            "https://openidconnect.googleapis.com/v1/userinfo";
+
+        options.ClaimActions.MapJsonKey(
+            "email_verified",
+            "email_verified");
+
+        options.ClaimActions.MapJsonKey(
+            ClaimTypes.Email,
+            "email");
+
+        options.ClaimActions.MapJsonKey("picture", "picture");
+
+        // Cancelled or failed Google sign-in returns to the login page instead of a 500 response.
+        options.Events.OnRemoteFailure = context =>
+        {
+            var frontend = context.HttpContext.RequestServices
+                .GetRequiredService<IOptions<FrontendOptions>>()
+                .Value;
+
+            context.Response.Redirect(
+                $"{frontend.Origin.TrimEnd('/')}/login?error=google_auth_failed");
+            context.HandleResponse();
+
+            return Task.CompletedTask;
+        };
     });
 }
 
@@ -156,6 +252,7 @@ else
 }
 
 app.UseRouting();
+app.UseRateLimiter();
 app.UseCors("Frontend");
 
 // Browsers do not enforce CORS on raw WebSocket handshakes, so enforce Origin matching
